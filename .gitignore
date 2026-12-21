@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+_backup/
+_web_build/
+dist/
+data/database.db-wal
+data/database.db-shm
+data/cache/*
+!data/cache/.gitkeep
+data/logs/
+data/full_run_console.log
