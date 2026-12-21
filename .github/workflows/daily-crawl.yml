@@ -1,0 +1,167 @@
+name: Daily A-Share Crawl & Pages
+
+on:
+  schedule:
+    # 上海时间 16:35 / 17:35（UTC 08:35 / 09:35），周一到周五；第二个时间作备份重试
+    - cron: "35 8 * * 1-5"
+    - cron: "35 9 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      ignore_state:
+        description: "Force fresh bootstrap (ignore rolling cache)"
+        required: false
+        default: "false"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/daily-crawl.yml"
+      - "main.py"
+      - "config.py"
+      - "utils.py"
+      - "collectors/**"
+      - "services/**"
+      - "strategies/**"
+      - "database/**"
+      - "backtest/**"
+      - "web/**"
+      - "requirements.txt"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: daily-astock-crawl
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  PYTHONIOENCODING: utf-8
+  PYTHONUNBUFFERED: "1"
+  ASLIMIT_DATA_DIR: ${{ github.workspace }}/data
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Restore rolling data state from Actions cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/database.db
+            data/hot_behavior_model.db
+            data/hot_money/hot_money.db
+          key: astock-state-v1-${{ github.run_id }}
+          restore-keys: |
+            astock-state-v1-
+
+      - name: Detect restored state
+        id: state
+        run: |
+          mkdir -p data data/hot_money
+          restored=0
+          if [ "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ignore_state == 'true' }}" = "true" ]; then
+            echo "ignore_state requested; starting from empty data directory"
+            rm -f data/database.db data/hot_behavior_model.db data/hot_money/hot_money.db
+          elif [ -s data/database.db ]; then
+            restored=1
+          fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap first run: core daily collect
+        if: steps.state.outputs.restored != '1'
+        timeout-minutes: 120
+        run: |
+          set -e
+          echo "== First run: collect latest market data =="
+          python main.py daily --no-wait --no-html --retries 3 --retry-delay-seconds 60
+
+      - name: Bootstrap first run: sector map (optional)
+        if: steps.state.outputs.restored != '1'
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          python main.py hot-behavior --stage sectors --force || true
+
+      - name: Bootstrap first run: historical model backfill (optional)
+        if: steps.state.outputs.restored != '1'
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          python main.py hot-behavior --stage screen --backfill --lookback-days 125 || true
+          python main.py hot-behavior --stage first-board --backfill --lookback-days 125 || true
+
+      - name: Bootstrap first run: long-term hot-money review data (optional)
+        if: steps.state.outputs.restored != '1'
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          python main.py hot-money --stage all --workers 8 || true
+
+      - name: Daily incremental crawl
+        if: steps.state.outputs.restored == '1'
+        timeout-minutes: 120
+        run: |
+          set -e
+          echo "== Restored rolling state; running daily workflow =="
+          python main.py daily --no-wait --no-html --retries 3 --retry-delay-seconds 120
+
+      - name: Build standalone HTML
+        timeout-minutes: 30
+        run: |
+          set -e
+          python main.py build-html
+          test -s "A股异常涨停分析系统.html"
+          rm -rf site && mkdir -p site
+          cp "A股异常涨停分析系统.html" site/index.html
+          ls -lh site/index.html
+
+      - name: Save rolling data state to Actions cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/database.db
+            data/hot_behavior_model.db
+            data/hot_money/hot_money.db
+          key: astock-state-v1-${{ github.run_id }}
+
+      - name: Ensure GitHub Pages enabled
+        continue-on-error: true
+        run: |
+          gh api --method POST "repos/${{ github.repository }}/pages" -f build_type=workflow >/dev/null 2>&1 || true
+          gh api --method PUT "repos/${{ github.repository }}/pages" -f build_type=workflow >/dev/null 2>&1 || true
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
