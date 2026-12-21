@@ -87,7 +87,7 @@ jobs:
           fi
           echo "restored=$restored" >> "$GITHUB_OUTPUT"
 
-      - name: Bootstrap first run: core daily collect
+      - name: Bootstrap first run - core daily collect
         if: steps.state.outputs.restored != '1'
         timeout-minutes: 120
         run: |
@@ -95,14 +95,14 @@ jobs:
           echo "== First run: collect latest market data =="
           python main.py daily --no-wait --no-html --retries 3 --retry-delay-seconds 60
 
-      - name: Bootstrap first run: sector map (optional)
+      - name: Bootstrap first run - sector map (optional)
         if: steps.state.outputs.restored != '1'
         continue-on-error: true
         timeout-minutes: 30
         run: |
           python main.py hot-behavior --stage sectors --force || true
 
-      - name: Bootstrap first run: historical model backfill (optional)
+      - name: Bootstrap first run - historical model backfill (optional)
         if: steps.state.outputs.restored != '1'
         continue-on-error: true
         timeout-minutes: 60
@@ -110,7 +110,7 @@ jobs:
           python main.py hot-behavior --stage screen --backfill --lookback-days 125 || true
           python main.py hot-behavior --stage first-board --backfill --lookback-days 125 || true
 
-      - name: Bootstrap first run: long-term hot-money review data (optional)
+      - name: Bootstrap first run - long-term hot-money review data (optional)
         if: steps.state.outputs.restored != '1'
         continue-on-error: true
         timeout-minutes: 60
