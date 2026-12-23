@@ -358,12 +358,14 @@ def run_daily_workflow(
                 calendar_info = dict(refresh_trading_calendar(conn) or {})
         except Exception as exc:  # noqa: BLE001
             calendar_info = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        from database.repository import calendar_bounds, get_trade_dates
+        from database.repository import calendar_bounds, get_trade_dates, previous_trade_date
         cal_min, cal_max = calendar_bounds(conn)
         today = start_dt.date().isoformat()
         calendar_error: str | None = None
         holiday = False
         holiday_reason = ""
+        today_is_trade: bool | None = None
+        target_resolution = "requested_date" if requested_date else "unresolved"
         if not cal_min or not cal_max:
             calendar_error = f"交易日历为空，无法校验交易日（刷新结果：{calendar_info.get('error') or calendar_info}）"
             target_date = target_date_for_job
@@ -381,18 +383,36 @@ def run_daily_workflow(
                     holiday = True
                     holiday_reason = f"指定日期 {req} 非交易日（周末/节假日），不执行正式筛选"
         else:
-            target_date = today
+            # 未指定日期（定时任务默认）：只采集最近一个“已收盘”的交易日。
+            # 跨午夜延迟执行的云端任务（--no-wait 且当前早于收盘就绪时间），以及周末/节假日延迟运行，
+            # 均回退到 previous_trade_date(today)，避免误采尚未开盘的今日行情。
+            # 本地 15:30 定时任务（no_wait=False）在交易日收盘前仍以今日为目标并等待行情，保持原行为。
+            today_is_trade = bool(get_trade_dates(conn, today, today))
             if today > cal_max:
                 calendar_error = f"交易日历尚未覆盖今日 {today}（本地日历截至 {cal_max}），无法确认是否交易日"
+                target_date = today
             elif today < cal_min:
                 calendar_error = f"今日 {today} 早于本地交易日历起点 {cal_min}"
-            elif not get_trade_dates(conn, today, today):
-                holiday = True
-                holiday_reason = f"今日 {today} 非交易日（周末/节假日），不执行正式筛选"
+                target_date = today
+            elif today_is_trade and (not no_wait or start_dt >= cutoff_dt):
+                target_date = today
+                target_resolution = "today_after_cutoff" if start_dt >= cutoff_dt else "today_wait_mode"
+            else:
+                prev = previous_trade_date(conn, today)
+                if prev is None:
+                    calendar_error = f"无法确定 {today} 之前最近一个已收盘交易日（本地交易日历起点 {cal_min}）"
+                    target_date = today
+                    target_resolution = "previous_trade_date_missing"
+                else:
+                    target_date = prev
+                    target_resolution = ("delayed_before_cutoff" if today_is_trade
+                                         else "non_trading_day_latest_closed")
         target_date_for_job = target_date
         job_details["calendar"] = {
             "checked_at": started_at, "today": today, "target_date": target_date,
             "calendar_min": cal_min, "calendar_max": cal_max,
+            "today_is_trade_day": today_is_trade, "resolution": target_resolution,
+            "cutoff_at": _iso(cutoff_dt), "no_wait": bool(no_wait),
             "refresh": calendar_info, "is_trading_day": (not holiday and calendar_error is None),
         }
 
