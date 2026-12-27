@@ -619,16 +619,104 @@ details.fold summary{color:#1e293b}
 @media (max-width:980px){
   .sidebar{box-shadow:0 4px 18px rgba(79,110,247,.08)}
 }
+/* 收盘工作台 */
+:root{--text:#192842;--muted:#62728a;--dim:#718098;--line:#e3e9f1;--line2:#dce3eb;--blue:#2b5dd4;--gold:#ae6b10;--radius:14px}
+body{background:#f4f6fa;font-variant-numeric:tabular-nums}
+.sidebar{background:#12233f;color:white;border:0;box-shadow:none}
+.brand-mark{background:#396de8;box-shadow:none}
+.brand-name{color:white;font-size:16px}
+.brand-sub{color:#9aaecb;letter-spacing:1px}
+.nav a{color:#c3cee2;font-size:14px;font-weight:500;padding:12px 15px;gap:13px;border-radius:8px}
+.nav a svg{opacity:1}
+.nav a:hover{background:#20375b;color:white}
+.nav a.active,.nav a.active:hover{background:#305fd0;color:white;box-shadow:none}
+.side-foot{border-color:#30425e;color:#abbcd7;line-height:1.9;font-size:13px}
+.side-foot b,.side-foot .hint{color:#c4d2eb}
+.topbar{background:white;border-bottom:1px solid var(--line);box-shadow:none;min-height:74px}
+.topbar:after,.card-title:before,.kpi:before,.kpi:after{display:none}
+.page-title{font-size:21px;letter-spacing:0}
+.window-chip{display:block;font-size:14px;color:var(--muted);background:none;border:none;padding:0}
+.search-wrap input{background:#f6f8fb;box-shadow:none;font-size:14px;padding:10px 12px 10px 38px}
+.search-wrap:before{content:'';width:16px;height:16px;top:12px;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg viewBox='0 0 24 24' fill='none' stroke='%236c7c94' stroke-width='2' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='M15 15l6 6'/%3E%3C/svg%3E")}
+.card,.card:hover,.kpi,.kpi:hover,.mini-stat,.btn,.btn:hover,.btn.primary,.btn.primary:hover{box-shadow:none;transform:none}
+.card,.kpi{background:#fff;border:1px solid var(--line);border-radius:14px}
+.card-title{padding-left:0;font-size:16px}
+.btn{border-radius:8px;font-size:14px}
+.btn.primary,.btn.primary:hover{background:#2e60d5;border:1px solid #2e60d5;color:white}
+.btn.primary:hover{background:#224db7}
+.tbl thead th,.tbl th{background:#f6f8fb;color:#586881;font-weight:500;font-size:13px}
+.tbl td{font-size:14px;padding:14px 12px}
+.tbl a:not(.btn){font-weight:600;color:#2557c5}
+.tbl tr:hover td{background:#f4f8ff}
+.card-sub,.card-note,.dim{color:#65748a}
+input[type=range],input[type=checkbox]{accent-color:#3465d8}
+.desk{display:grid;gap:18px;font-size:14px;grid-template-columns:minmax(0,1fr)}
+.desk .card{padding:21px 23px;min-width:0;margin:0}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);background:white;border-radius:14px;border:1px solid var(--line);padding:22px 0}
+.metrics>div{display:flex;align-items:center;gap:16px;padding-left:12%;color:#5f6f87;border-left:1px solid var(--line)}
+.metrics>div:first-child{border:none}
+.metrics svg{width:46px;height:46px;padding:11px;border-radius:14px;background:color-mix(in srgb,currentColor 9%,white);fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round}
+.metrics strong{display:block;color:var(--text);font-size:30px;font-weight:650;line-height:1.2;margin-top:4px}
+.metrics small{margin-left:7px;font-size:13px;color:#708099;font-weight:400}
+.ovGrid{display:grid;grid-template-columns:minmax(0,1.95fr) minmax(290px,1fr);gap:18px}
+.ovHead,.keys,.ranges,.switches,.reason{display:flex;align-items:center}
+.ovHead,.reason{justify-content:space-between}
+.ovHead{gap:8px;min-height:32px}
+.ovHead h2{margin:0;font-size:17px;letter-spacing:0}
+.ovHead a:not(.btn){font-size:14px;color:#2b5ad1}
+.ranges{padding:3px;background:#f2f5fa;border-radius:9px;gap:3px}
+.ovHead button{font:inherit;background:none;border:0;color:#63738d;cursor:pointer;white-space:nowrap}
+.ranges button{font-size:13px;padding:5px 12px;border-radius:7px}
+.ranges [aria-pressed=true]{background:white;color:#285bc9;box-shadow:0 1px 4px #12233f14;font-weight:600}
+.keys{margin:10px 0;color:#67778f;font-size:13px;gap:7px}
+.keys i{width:10px;height:10px;border-radius:3px;background:#789cf4}
+.keys i+i{background:#ed9143;height:3px;width:16px;margin-left:14px}
+#ovDaily{height:227px}
+.reasonList{display:flex;flex-direction:column;justify-content:space-evenly;min-height:228px;gap:16px;margin:14px 0 18px}
+.reason{flex-wrap:wrap;gap:8px;font-size:14px;color:#43536c}
+.reason>b{font-weight:600}
+.reason>div{width:100%;background:#eef2fa;height:7px;border-radius:5px}
+.reason i{display:block;background:#7297ee;height:100%;border-radius:inherit}
+.ovGrid small,.diagnostics,.resultBox p{color:#657690;font-size:13px}
+.switches{gap:22px}
+.switches button{font-size:16px;padding:8px 0;border-bottom:2px solid transparent}
+.switches [aria-pressed=true]{border-color:#2d5ccc;color:#2d5ccc;font-weight:600}
+.resultBox .ovHead{border-bottom:1px solid var(--line);margin-bottom:14px}
+.resultBox .primary{padding:7px 13px;margin-bottom:7px}
+.resultBox .table-wrap{border:0;border-radius:8px}
+.resultBox .code{margin-left:6px}
+.diagnostics summary,.filterFold summary{cursor:pointer;padding:8px 0;font-size:14px;color:#556985}
+.diagnostics li{padding:5px 0}
+.filterFold{border-top:1px solid var(--line);margin-top:10px}
+.filterFold summary{color:#2958c8}
+.filterFold .grid2{margin:10px 0}
+.controls-card .controls-head{margin:0}
+#poolResult .banner{background:#fff;border-color:var(--line);color:#52627a}
+[hidden]{display:none!important}
+@media(min-width:981px){
+.sidebar{padding:26px 15px 22px}
+.brand{padding-bottom:32px}
+.nav{gap:7px}
+.nav a[data-nav=hot-money],.nav a[data-nav=settings]{margin-top:23px}
+.nav a[data-nav=hot-money]:after,.nav a[data-nav=settings]:after{content:'';position:absolute;top:-15px;left:10px;right:10px;border-top:1px solid #30425e}
+}
+@media(max-width:1100px){.metrics>div{padding-left:8%;gap:10px}.metrics svg{width:36px;height:36px;padding:8px}}
+@media(max-width:980px){.nav a{font-size:14px;padding:9px;gap:6px}.topbar{min-height:60px}.brand{padding:0}.page-title{font-size:18px}}
+@media(max-width:790px){.ovGrid{grid-template-columns:minmax(0,1fr)}.metrics{grid-template-columns:1fr 1fr;row-gap:20px;padding:16px 0}.metrics>div:nth-child(3){border:0}.desk,.ovGrid{gap:12px}.desk .card{padding:15px}.reasonList{min-height:auto}.metrics strong{font-size:24px}.search-wrap{width:100%}.window-chip{margin-left:auto;font-size:13px}.switches{gap:12px}.switches button,.ovHead h2{font-size:14px}.resultBox .primary{font-size:13px;padding:6px 9px}.ranges button{padding:5px 8px}.nav a svg{display:none}.brand-mark{flex-basis:30px}.topbar{gap:6px}.resultBox .code{display:block;margin:0}.diagnostics summary{font-size:13px}}
+
+
+@media(max-width:790px){.sidebar{padding:8px 10px}.sidebar .brand{display:none}.nav{display:grid;grid-template-columns:repeat(4,1fr);overflow:visible;gap:3px}.nav a{justify-content:center;font-size:13px;padding:6px 1px}.nav a:last-child{grid-column:auto}.nav a[data-nav=settings]{font-size:0}.nav a[data-nav=settings]:after{content:'数据设置';font-size:13px}.nav a.active{border-radius:6px}.nav a[data-nav=hot-behavior]{grid-column:span 2}.nav a[data-nav=hot-money]{font-size:12px}.nav a[data-nav=hot-behavior]{font-size:13px}}
+
 </style>
 </head>
 <body>
 <div id="app">
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark">涨</div>
+      <div class="brand-mark"><svg width="26" height="26" viewBox="0 0 26 26" stroke="white" stroke-width="2.6" fill="none" stroke-linejoin="round"><path d="M3 19l7-8 5 4 8-10m-7 0h7v7"/><path d="M5 22h16" opacity=".55"/></svg></div>
       <div>
         <div class="brand-name">异常涨停研究台</div>
-        <div class="brand-sub">A-SHARE · DATA LAB</div>
+        <div class="brand-sub">A-SHARE RESEARCH</div>
       </div>
     </div>
     <nav class="nav" id="nav">
@@ -646,7 +734,7 @@ details.fold summary{color:#1e293b}
     <header class="topbar">
       <div class="page-title" id="pageTitle">数据总览</div>
       <div class="window-chip" id="topWindow">—</div>
-      <div class="search-wrap"><input id="globalSearch" list="stockList" placeholder="搜索股票代码 / 名称" autocomplete="off"></div>
+      <div class="search-wrap"><input id="globalSearch" list="stockList" placeholder="搜索股票代码或名称" aria-label="搜索股票代码或名称" autocomplete="off"></div>
       <datalist id="stockList"></datalist>
     </header>
     <main id="view"><div class="loading"><div class="spinner"></div>正在加载研究数据…</div></main>
@@ -883,6 +971,7 @@ async function route(){
   if (navName === "quality") navName = "settings";
   if (navName === "bottom") navName = "hot-behavior";
   setActiveNav(navName);
+  const activeLink=$("#nav a.active"); if(activeLink && innerWidth<=980) $("#nav").scrollLeft=Math.max(0,activeLink.offsetLeft-90);
   window.scrollTo(0, 0);
   const token = ++state.routeToken;
   const view = $("#view");
@@ -924,14 +1013,26 @@ async function renderOverview(token){
   const cs = d.collection_status || {};
   const sel = d.today_selected || [];
   const topReasons = (d.target && d.target.top_reasons) || [];
-  const kpis = '<div class="kpi-grid six">' +
-    '<div class="kpi blue"><div class="lbl">最新交易日</div><div class="val" style="font-size:21px">' + esc(d.trade_date) + '</div><div class="sub">' + esc(d.window_start) + ' ~ ' + esc(d.trade_date) + ' · ' + d.days + ' 个交易日</div></div>' +
-    '<div class="kpi"><div class="lbl">最新数据更新时间</div><div class="val" style="font-size:17px">' + esc(fmtDateTime(d.latest_update_at)) + '</div><div class="sub">运行 ' + esc((d.run || {}).run_id || "—") + '</div></div>' +
-    '<div class="kpi red"><div class="lbl">今日涨停数量</div><div class="val">' + fmtInt(d.today_limit_up_count) + '<small>只</small></div><div class="sub">核心口径收盘涨停 hit_limit_up（官方封板 ' + fmtInt(d.target.official_limit_count) + ' 只）</div></div>' +
-    '<div class="kpi gold"><div class="lbl">符合筛选条件</div><div class="val">' + fmtInt(d.today_selected_count) + '<small>只</small></div><div class="sub">默认参数：' + (d.params ? ('价格 ' + d.params.min_price + '~' + d.params.max_price + ' 元 · R30≤' + Number(d.params.max_range).toFixed(2)) : '—') + '</div></div>' +
-    '<div class="kpi ' + (cs.data_ready ? "green" : "red") + '"><div class="lbl">数据采集状态</div><div class="val" style="font-size:21px">' + esc(cs.label || cs.status || "—") + '</div><div class="sub">覆盖率 ' + (isNum(cs.coverage) ? (Number(cs.coverage) * 100).toFixed(2) + '%' : '—') + ' · 数据就绪：' + (cs.data_ready ? '是' : '否') + '</div></div>' +
-    '<div class="kpi"><div class="lbl">可入池股票</div><div class="val">' + fmtInt(d.universe_count) + '<small>只</small></div><div class="sub">沪深主板 60/00 · 排除 ST</div></div>' +
-  '</div>';
+  const recent=d.daily||[], coverage=isNum(cs.coverage)?fmt(100*cs.coverage,2)+'%':'—';
+  const stats=[
+    ['收盘涨停',d.today_limit_up_count,'#dc5158','M3 17l6-6 4 4 8-10m-7 0h7v7'],
+    ['今日入选',sel.length,'#315ace','M3 5h18l-7 8v6l-4 2v-8z'],
+    ['可入池股票',d.universe_count,'#148673','M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z'],
+    ['我的自选',wl.length,'#bc801e','M12 3l3 6 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1z']
+  ];
+  const kpis='<div class="metrics">'+stats.map(([label,count,color,path])=>
+    '<div><svg viewBox="0 0 24 24" style="color:'+color+'" aria-hidden="true"><path d="'+path+'"/></svg><div>'+label+'<strong>'+fmtInt(count)+'<small>只</small></strong></div></div>').join('')+'</div>';
+  let sample=[];
+  if(!sel.length && d.today_limit_up_count){
+    try{
+      const results=await api('/api/screen',Object.assign({},d.params,{date:d.trade_date}));
+      sample=(results.rejects||[]).slice(0,5);
+    }catch(e){console.warn('候选预览不可用',e)}
+    if(token!==state.routeToken)return;
+  }
+  const jump='<a class="btn primary" href="#/pool">查看涨停池</a>';
+  const head='<div class="ovHead"><h2>涨停走势</h2><div class="ranges">'+[20,60,Math.max(1,recent.length)].map((n,i)=>'<button data-days="'+n+'" aria-pressed="'+(!i)+'">'+(i===2?'全部':n+' 日')+'</button>').join('')+'</div></div>';
+  const reasons=topReasons.map(r=>'<div class="reason"><span>'+esc(r.label)+'</span><b>'+fmtInt(r.count)+' 只</b><div><i style="width:'+Math.min(100,100*r.count/Math.max(1,d.today_limit_up_count))+'%"></i></div></div>').join('');
 
   let todayList;
   if (sel.length) {
@@ -947,12 +1048,8 @@ async function renderOverview(token){
           (watched ? '<button class="btn small" disabled>已自选</button>' : '<button class="btn small" data-ov-watch="' + ev.code + '">加入自选</button>') + '</td></tr>';
       }).join("") + '</tbody></table></div>';
   } else {
-    todayList = '<div class="banner warn" style="margin-bottom:0"><div><b>' + esc(d.trade_date) + ' 没有股票同时通过全部 6 项条件。</b><br>' +
-      '今日核心口径收盘涨停 ' + fmtInt(d.today_limit_up_count) + ' 只，当前默认参数下入选 0 只。' +
-      (topReasons.length ? '主要未通过条件：' + topReasons.map(r => '<span class="tag fail" style="margin:0 4px">' + esc(r.label) + ' ' + r.count + ' 只</span>').join('') : '') +
-      '<div style="margin-top:8px"><a class="btn small" href="#/pool">到异常涨停池查看全部候选 / 调整参数 →</a></div></div></div>';
+    todayList = "";
   }
-
   const watchHtml = wl.length ? '<div class="watch-list">' + wl.map(w =>
     '<div class="watch-item" data-watch-item="' + w.stock_code + '">' +
       '<div class="wname"><a href="#/stock/' + w.stock_code + '">' + esc(w.name || w.stock_code) + '</a> <span class="code">' + w.stock_code + '</span></div>' +
@@ -989,22 +1086,42 @@ async function renderOverview(token){
     '<div class="card-note">最新运行：' + esc(cs.label || '—') + ' · 数据就绪：' + (cs.data_ready ? '是' : '否') + ' · 覆盖率 ' + (isNum(cs.coverage) ? (Number(cs.coverage) * 100).toFixed(2) + '%' : '—') + '<br>' +
     '最近更新时间：' + esc(fmtDateTime(d.latest_update_at)) + '<br>' + dailyLine + '<br>如需更新行情、查看每日自动任务或修改默认筛选参数，请前往「设置与数据管理」。</div></div>';
 
-  const insightsHtml = (d.insights || []).map(x => '<div class="insight-item"><span>' + esc(x) + '</span></div>').join("");
-  view.innerHTML = '<div class="card" style="margin-bottom:16px;border-color:rgba(245,158,11,.25);background:linear-gradient(135deg,rgba(245,158,11,.08),rgba(255,255,255,.85) 55%)">' +
-      '<div class="eyebrow">个人每日流程：自动更新数据 → 自动筛选 → 查看详情 → 保存自选 → 查询历史</div>' +
-      '<div class="insights">' + insightsHtml + '</div></div>' +
-    dailyBanner +
-    kpis +
-    '<div class="grid2">' +
-      '<div class="card"><div class="card-head"><div><div class="card-title">今日筛选股票列表（' + sel.length + ' 只）</div><div class="card-sub">' + esc(d.trade_date) + ' · 通过全部六项条件的股票（当前默认参数）</div></div><a class="btn small" href="#/pool">异常涨停池 →</a></div>' + todayList + '</div>' +
-      '<div class="card"><div class="card-head"><div><div class="card-title">我的自选（' + wl.length + ' 只）</div><div class="card-sub">加入自选、编辑备注、删除自选</div></div></div>' + watchHtml + '</div>' +
-    '</div>' +
-    '<div class="grid2">' +
-      '<div class="card"><div class="card-head"><div><div class="card-title">窗口每日涨停家数与信号分布</div><div class="card-sub">柱：核心口径收盘涨停家数；线：规则入选信号数量</div></div></div><div id="ovDaily" class="chart" style="height:300px"></div></div>' +
-      qualityCard +
-    '</div>';
-
-  mkChart($("#ovDaily"), dailyComboOption(d.daily));
+  const candidates=sample.length?'<div class="table-wrap"><table class="tbl"><thead><tr><th>股票</th><th class="num">收盘价</th><th class="num">涨跌幅</th><th class="num">30 日振幅比</th><th>未通过条件</th><th>操作</th></tr></thead><tbody>'+
+    sample.map(r=>{
+      const m=r.metrics||{},missing=(r.conditions||[]).filter(c=>!c.passed).map(c=>esc(c.label)+(c.unknown?'（未知）':'')).join('、');
+      return '<tr><td><a href="#/stock/'+r.code+'?date='+d.trade_date+'">'+esc(r.name)+'</a> <span class="code">'+esc(r.code)+'</span></td><td class="num">'+fmt(m.close)+'</td><td class="num '+clsPct(m.pct_change)+'">'+fmtPct(m.pct_change)+'</td><td class="num">'+fmt(m.r30,3)+'</td><td>'+missing+'</td><td><button class="btn small" data-ov-watch="'+r.code+'" '+(isWatched(r.code)?'disabled>已自选':'>加入自选')+'</button></td></tr>';
+    }).join('')+'</tbody></table></div>':'';
+  const detail='<details class="diagnostics"><summary>数据与规则说明　·　覆盖率 '+coverage+'　·　'+fmtInt(q.errors||0)+' 只存在数据错误</summary>'+
+    '<ul>'+(d.insights||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>'+qualityCard+'</details>';
+  disposeGroup(state.charts);
+  view.innerHTML='<div class="desk">'+dailyBanner+
+    (!cs.data_ready?'<div class="banner warn">当前数据尚未就绪，请先核对采集状态。</div>':'')+
+    kpis+'<div class="ovGrid"><section class="card">'+head+'<div class="keys"><i></i>收盘涨停（左轴）<i></i>入选（右轴）</div><div id="ovDaily"></div></section>'+
+    '<section class="card"><div class="ovHead"><h2>未入选原因</h2><a href="#/pool">调整条件</a></div><div class="reasonList">'+(reasons||'<div class="empty">暂无筛除记录</div>')+'</div><small>同一只股票可能未通过多项条件</small></section></div>'+
+    '<section class="card resultBox"><div class="ovHead"><div class="switches"><button id="pickTab">'+(sel.length?'今日入选 · '+sel.length:'涨停候选')+'</button><button id="watchTab">我的自选 · '+wl.length+'</button></div>'+jump+'</div>'+
+    '<div id="pickList">'+(sel.length?todayList:'<p>今日暂无股票通过全部条件。'+(sample.length?'以下为最接近入选的 '+sample.length+' 只候选。':'')+'</p>'+candidates)+'</div><div id="myList">'+watchHtml+'</div></section>'+detail+'</div>';
+  function switchList(watch){
+    $('#pickList').hidden=watch;$('#myList').hidden=!watch;
+    $('#watchTab').setAttribute('aria-pressed',String(watch));$('#pickTab').setAttribute('aria-pressed',String(!watch));
+  }
+  switchList(!!state.overviewWatch);
+  $('#pickTab').onclick=()=>switchList(state.overviewWatch=false);
+  $('#watchTab').onclick=()=>switchList(state.overviewWatch=true);
+  function trend(n){
+    const opt=dailyComboOption(recent.slice(-n));
+    opt.legend.show=false;
+    opt.grid={top:16,left:34,right:30,bottom:28};
+    opt.yAxis=[opt.yAxis,{...opt.yAxis,splitLine:{show:false}}];
+    opt.series[0].itemStyle={color:'#789cf4',borderRadius:[4,4,0,0]};
+    opt.series[0].barMaxWidth=26;
+    Object.assign(opt.series[1],{yAxisIndex:1,smooth:false,showSymbol:n<=20,symbolSize:6,itemStyle:{color:'#ed9143'},lineStyle:{width:2.5,color:'#ed9143'},areaStyle:{opacity:0}});
+    return opt;
+  }
+  const chart=mkChart($('#ovDaily'),trend(20));
+  $$('.ranges button',view).forEach(btn=>btn.onclick=()=>{
+    if(chart)chart.setOption(trend(+btn.dataset.days),true);
+    $$('.ranges button',view).forEach(b=>b.setAttribute('aria-pressed',String(btn===b)));
+  });
   $$("[data-ov-watch]", view).forEach(btn => btn.addEventListener("click", async () => {
     try { await addWatch(btn.getAttribute("data-ov-watch"), ""); await renderOverview(token); } catch (e) { toast(e.message); }
   }));
@@ -1040,18 +1157,17 @@ function poolShell(){
   }).join("");
   return '<div class="card controls-card">' +
     '<div class="controls-head">' +
-      '<div><div class="card-title">筛选条件与参数</div><div class="card-sub">研究预览：在浏览器内存中实时计算，不写入数据库；基础规则固定为沪深主板 60/00、非 ST / 非退市整理。</div></div>' +
+      '<div><div class="card-title">筛选范围</div><div class="card-sub">沪深主板 · 排除 ST 和退市整理股</div></div>' +
       '<div class="spacer" style="flex:1"></div>' +
       '<label class="dim" style="font-size:12px">交易日</label>' +
       '<select id="poolDateSel">' + dateOpts + '</select>' +
       '<button class="btn small" id="poolReset">恢复默认</button>' +
     '</div>' +
-    '<div class="controls-grid">' + sliders + '</div>' +
+    '<details class="filterFold" id="poolFilters"><summary>调整筛选条件</summary><div class="controls-grid">' + sliders + '</div>' +
     '<div class="toggles">' +
       '<label class="toggle"><input type="checkbox" id="tg_gap"' + (Number(state.params.require_no_gap) ? " checked" : "") + '>要求无向上跳空（今低 ≤ 昨高）</label>' +
       '<label class="toggle"><input type="checkbox" id="tg_err"' + (Number(state.params.exclude_errors) ? " checked" : "") + '>排除存在 error 级数据异常的股票</label>' +
-      '<span class="dim" style="font-size:11.5px">提示：默认规则严格，目标日可能出现 0 只入选；这正是理解各条件作用的机会。</span>' +
-    '</div>' +
+    '</div></details>' +
   '</div>' +
   '<div id="poolResult">' + loadingBox("正在计算筛选结果…") + '</div>';
 }
@@ -1206,9 +1322,9 @@ function renderPoolResult(d){
     const quick = [];
     if (Number(p.max_range) < 1.4) quick.push('<button class="btn small" data-quick="range14">放宽振幅比至 1.40</button>');
     if (Number(p.require_no_gap)) quick.push('<button class="btn small" data-quick="nogap">取消“无向上跳空”要求</button>');
-    if (quick.length) quick.push('<span class="dim" style="font-size:11.5px;align-self:center">（仅用于理解各条件的影响）</span>');
+    if (quick.length) quick.push('<span class="dim" style="font-size:11.5px;align-self:center"></span>');
     banner = '<div class="banner warn"><div><b>' + esc(d.trade_date) + ' 收盘涨停 ' + s.total_limit_up + ' 只，当前参数下 0 只通过全部条件。</b><br>' +
-      closeText + '严格规则下出现“无入选”是正常现象，可以查看下方全部候选与未通过项，或尝试放宽参数。<div class="chips" style="margin-top:8px">' + quick.join("") + '</div></div></div>';
+      closeText + '<div class="chips" style="margin-top:8px">' + quick.join("") + '</div></div></div>';
   }
   const selectedHTML = (d.selected || []).length ? '<div class="card mt16"><div class="card-head"><div><div class="card-title">入选股票（' + d.selected.length + ' 只）</div><div class="card-sub">通过全部六项条件的股票</div></div></div><div class="selected-grid">' + d.selected.map(ev => {
     const m = ev.metrics || {};
@@ -1227,6 +1343,7 @@ function renderPoolResult(d){
     '</div>';
   }).join("") + '</div></div>' : '';
 
+  const expanded=!!el.querySelector('#poolBreakdown[open]');
   el.innerHTML = banner +
     '<div class="card"><div class="toolbar">' +
       '<div class="mini-stat">收盘涨停（核心）<b>' + fmtInt(s.total_limit_up) + '</b></div>' +
@@ -1239,10 +1356,10 @@ function renderPoolResult(d){
       '<input class="input" id="poolSearch" placeholder="搜索代码 / 名称" value="' + esc(state.poolSearch) + '">' +
       '<button class="btn small primary" id="poolExport">导出 CSV</button>' +
     '</div>' +
-    '<div class="grid2">' +
+    '<details class="filterFold" id="poolBreakdown"><summary>查看筛选漏斗与未通过条件</summary><div class="grid2">' +
       '<div class="card" style="box-shadow:none"><div class="card-head"><div><div class="card-title">筛选漏斗</div><div class="card-sub">每一步剩余数量与筛除数量（-n）</div></div></div>' + stagesHTML + '</div>' +
       '<div class="card" style="box-shadow:none"><div class="card-head"><div><div class="card-title">未通过条件分布</div><div class="card-sub">一只股票可能同时触发多个未通过条件（非互斥）</div></div></div>' + rejectChartHTML + '</div>' +
-    '</div>' +
+    '</div></details>' +
     '<div class="mt16"><div class="card-head"><div><div class="card-title">全部候选与筛选结果（' + (s.total_limit_up || 0) + ' 只）</div><div class="card-sub">点击“收盘价 / 30日振幅比 / 平均换手率 / 差距”表头排序；默认最接近入选的排在最前</div></div></div>' +
       '<div class="table-wrap table-scroll" id="poolTableWrap"><table class="tbl"><thead><tr>' +
         '<th>股票</th>' +
@@ -1269,6 +1386,10 @@ function renderPoolResult(d){
   }));
   const exportBtn = $("#poolExport");
   if (exportBtn) exportBtn.addEventListener("click", () => { downloadExport("pool", { date: d.trade_date, scope: "all" }, "pool_" + d.trade_date + ".csv"); });
+
+  const fold=$("#poolBreakdown");
+  fold.addEventListener("toggle",()=>{if(fold.open)state.poolCharts.forEach(c=>c.resize())});
+  fold.open=expanded;
 
   if (d.reject_counts.length) {
     const rc = d.reject_counts;
@@ -2112,8 +2233,8 @@ async function refreshAfterUpdate(){
     state.poolDate = m.trade_date;
     state.historyDate = m.trade_date;
     $("#stockList").innerHTML = m.stocks.map(s => '<option value="' + s.code + ' ' + esc(s.name) + '"></option>').join("");
-    $("#sideRun").innerHTML = '<b>' + esc(m.trade_date) + '</b><span>' + esc(m.window_start) + ' ~ ' + esc(m.trade_date) + ' · ' + m.dates.length + ' 个交易日</span><div class="hint">' + (STANDALONE ? '单文件离线版 · 自选/参数保存在浏览器<br>数据更新：双击 更新数据.bat' : '本机个人使用 · 自选/参数已保存<br>仅供研究，不构成投资建议') + '</div>';
-    $("#topWindow").textContent = m.window_start + ' ~ ' + m.trade_date + ' · ' + m.stock_count + ' 只股票';
+    $("#sideRun").innerHTML = '行情区间 · '+m.dates.length+' 个交易日<span>'+esc(m.window_start)+' 至 '+esc(m.trade_date)+'</span><div class="hint">自选和参数保存在本机<br>仅供研究，不构成投资建议</div>';
+    $("#topWindow").textContent = '交易日　'+m.trade_date;
   } catch (e) { /* 页面各接口仍会重新读取服务数据 */ }
   const name = parseHash().name;
   if (name === "settings" || name === "quality") await route();
@@ -3814,8 +3935,8 @@ async function init(){
     state.poolDate = m.trade_date;
     state.historyDate = m.trade_date;
     $("#stockList").innerHTML = m.stocks.map(s => '<option value="' + s.code + ' ' + esc(s.name) + '"></option>').join("");
-    $("#sideRun").innerHTML = '<b>' + esc(m.trade_date) + '</b><span>' + esc(m.window_start) + ' ~ ' + esc(m.trade_date) + ' · ' + m.dates.length + ' 个交易日</span><div class="hint">' + (STANDALONE ? '单文件离线版 · 自选/参数保存在浏览器<br>数据更新：双击 更新数据.bat' : '本机个人使用 · 自选/参数已保存<br>仅供研究，不构成投资建议') + '</div>';
-    $("#topWindow").textContent = m.window_start + ' ~ ' + m.trade_date + ' · ' + m.stock_count + ' 只股票';
+    $("#sideRun").innerHTML = '行情区间 · '+m.dates.length+' 个交易日<span>'+esc(m.window_start)+' 至 '+esc(m.trade_date)+'</span><div class="hint">自选和参数保存在本机<br>仅供研究，不构成投资建议</div>';
+    $("#topWindow").textContent = '交易日　'+m.trade_date;
     if (!location.hash) history.replaceState(null, "", "#/overview");
     window.addEventListener("hashchange", route);
   } catch (err) {
