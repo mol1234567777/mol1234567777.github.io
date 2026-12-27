@@ -2,6 +2,7 @@
 """ResearchData 集成测试：筛选、历史状态、未来数据隔离、研究指标、封板口径。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from database.db import init_db
@@ -9,6 +10,40 @@ from config import make_settings
 from database.seal_records import refresh_limit_up_seal_records
 from services.research import ResearchData
 from tests.conftest import base_params, build_research_data, seed_run, seed_stock, trading_dates
+
+
+def test_snapshot_orders_adjusted_bars_per_stock_without_filling_missing_days(tmp_path):
+    dates = trading_dates(6)
+    rd = build_research_data(
+        tmp_path,
+        {"code": "600001", "name": "甲", "signal_idx": 1, "suspended_indices": [2], "missing_indices": [3]},
+        {"code": "600002", "name": "乙", "signal_idx": 4, "signal_close": 6.0},
+        dates=dates,
+    )
+    with sqlite3.connect(rd.settings.db_path) as conn:
+        # 模拟历史补录，令 SQLite 顺序扫描的物理行序与交易日顺序相反。
+        conn.execute("UPDATE stock_daily_adjusted SET rowid = -rowid")
+        conn.execute("UPDATE collection_runs SET window_start = ?", (dates[1],))
+    conn.close()
+    rd = ResearchData(rd.settings)
+    assert rd.dates == dates[1:]
+    a, b = rd.raw["600001"], rd.raw["600002"]
+    assert a[0][4] is None and b[0][4] is None
+    assert a[1:3] == [None, None] and rd.adj["600001"][1:3] == [None, None]
+    assert a[3][4] == 5.5 and b[3][4] == 5.0
+    assert a[3][9] == (a[3][3] / 5.5 - 1) * 100
+    assert b[4][4] == 6.0
+
+
+def test_snapshot_only_uses_provider_report_for_same_run(tmp_path):
+    rd = build_research_data(tmp_path, {"code": "600001", "name": "报告测试"})
+    report = rd.settings.export_dir / "latest_collection_report.json"
+    report.parent.mkdir(exist_ok=True)
+    providers = {"probes": [{"provider": "ths", "ok": True}], "runtime": {}, "notes": ["测试"]}
+    for run_id in (rd.run_id, "another-run"):
+        report.write_text(json.dumps({"run": {"run_id": run_id}, "providers": providers}), encoding="utf-8")
+        data = ResearchData(rd.settings).quality()["sources"]["providers"]
+        assert data == (providers if run_id == rd.run_id else {"probes": [], "notes": []})
 
 
 def test_standard_signal_selected_and_forward_metrics(tmp_path):

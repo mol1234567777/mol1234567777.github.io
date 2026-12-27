@@ -453,6 +453,51 @@ def test_standalone_html_build_embeds_payload_without_server(tmp_path):
     assert payload["daily"]["schedule"] and payload["daily"]["protection"]["calendar_validation"] is True
 
 
+def test_standalone_stream_matches_snapshot_and_preserves_bar_layout(tmp_path, monkeypatch):
+    from services import standalone
+    rd = build_research_data(
+        tmp_path,
+        {"code": "600002", "name": "空缺测试", "missing_indices": [1]},
+        {"code": "600001", "name": '带引号的“股票”', "status_overrides": {2: {"stock_name": '旧名"甲"'}}},
+    )
+    rd.adj["600001"][0] = (7.12345678, 8.0, 7.0, 7.5)
+    rd.adj["600001"][1] = None
+    monkeypatch.setattr(standalone, "now_iso", lambda: "2026-01-01T00:00:00+08:00")
+    expected = standalone.collect_payload(rd, rd.settings)
+    first, second = expected["stocks"]
+    assert first["c"] == "600001" and first["nm"]["2"] == '旧名"甲"'
+    assert len(first["b"][0]) == 21 and first["b"][0][:4] == [5, 5, 4.8, 5]
+    assert first["b"][0][9:13] == [7.123457, 8, 7, 7.5]
+    assert first["b"][1][9:13] == [None] * 4 and second["b"][1] is None
+    out = tmp_path / "snapshot.html"
+    for supplied in (None, {"stocks": [], "note": "自定义快照"}):
+        info = standalone.render_standalone_html(rd, rd.settings, out, payload=supplied)
+        match = re.search(rb'id="astock-data"[^>]*>([^<]+)</script>', out.read_bytes())
+        compressed = base64.b64decode(match[1], validate=True)
+        decoded = gzip.decompress(compressed)
+        assert len(compressed) == info["gzip_bytes"]
+        assert len(decoded) == info["payload_json_bytes"]
+        assert json.loads(decoded) == (expected if supplied is None else supplied)
+
+
+def test_standalone_failed_replace_keeps_previous_html(tmp_path, monkeypatch):
+    from services import standalone
+    rd = build_research_data(tmp_path, {"code": "600001", "name": "测试"})
+    out = tmp_path / "site" / "index.html"
+    out.parent.mkdir()
+    out.write_bytes(b"previous")
+
+    def fail_replace(src, dst):
+        assert src.is_file() and dst == out
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(standalone.os, "replace", fail_replace)
+    with pytest.raises(PermissionError, match="file in use"):
+        standalone.render_standalone_html(rd, rd.settings, out, payload={"stocks": []})
+    assert out.read_bytes() == b"previous"
+    assert list(out.parent.iterdir()) == [out]
+
+
 def test_cli_parser_has_html_commands():
     from main import build_parser
     parser = build_parser()
@@ -466,13 +511,17 @@ def test_cli_parser_has_html_commands():
 
 def test_update_html_and_collect_commands_rebuild_html(tmp_path, monkeypatch):
     import main as main_mod
-    build_research_data(tmp_path, {"code": "600001", "name": "正常股份"})
+    from services import hot_behavior
+    rd = build_research_data(tmp_path, {"code": "600001", "name": "正常股份"})
     calls = []
 
     def fake_collect(settings_arg, requested_date=None, force=False, progress_callback=None):
         calls.append((requested_date, force))
-        return {"status": "success", "data_ready": True, "trade_date": "2026-12-14", "run_id": "FAKE-1"}
+        return {"status": "success", "data_ready": True, "trade_date": rd.trade_date, "run_id": rd.run_id}
 
+    # 模型仍使用合成行情运行，避免测试日期接近当前日期时触发真实网络采集。
+    monkeypatch.setattr(hot_behavior, "fetch_and_save_lhb_date", lambda *a, **kw: 0)
+    monkeypatch.setattr(hot_behavior, "fetch_and_save_seat_date", lambda *a, **kw: {})
     monkeypatch.setattr(main_mod, "run_collection", fake_collect)
     monkeypatch.setattr(main_mod, "ensure_runtime", lambda settings: None)
 

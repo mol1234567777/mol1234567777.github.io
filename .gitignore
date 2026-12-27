@@ -5,8 +5,16 @@ __pycache__/
 _backup/
 _web_build/
 dist/
-data/database.db-wal
-data/database.db-shm
+# 本地运行数据和单文件网页由采集任务生成
+/A股异常涨停分析系统.html
+/site/
+data/.deps/
+data/**/*.db
+data/**/*.db-wal
+data/**/*.db-shm
+data/**/*.db-journal
+data/daily.lock
+data/exports/
 data/cache/*
 !data/cache/.gitkeep
 data/logs/

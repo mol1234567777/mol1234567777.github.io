@@ -69,6 +69,8 @@
 
   // ------------------------------------------------------------ payload load
   function b64ToBytes(b64) {
+    // 支持原生解码时，跳过整份二进制字符串和逐字节 JS 拷贝。
+    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(b64);
     const bin = window.atob(b64);
     const len = bin.length;
     const bytes = new Uint8Array(len);
@@ -80,15 +82,13 @@
     if (!el) throw new Error("缺少内嵌数据节点 #astock-data");
     const b64 = (el.textContent || "").trim();
     if (!b64) throw new Error("内嵌数据为空");
-    const bytes = b64ToBytes(b64);
     if (typeof window.DecompressionStream === "undefined") {
       throw new Error("当前浏览器不支持 DecompressionStream，请使用新版 Edge / Chrome / Firefox 打开");
     }
+    const bytes = b64ToBytes(b64);
     const ds = new window.DecompressionStream("gzip");
     const stream = new window.Blob([bytes]).stream().pipeThrough(ds);
-    const ab = await new window.Response(stream).arrayBuffer();
-    const text = new window.TextDecoder("utf-8").decode(ab);
-    return JSON.parse(text);
+    return new window.Response(stream).json();
   }
 
   // ------------------------------------------------------------ data engine

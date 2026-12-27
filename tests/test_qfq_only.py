@@ -84,3 +84,24 @@ def test_quality_load_uses_adjusted_table_only(tmp_path):
         assert adj_g["600001"][0]["close"] == 10.1
     finally:
         conn.close()
+
+
+def test_quality_window_excludes_buffer_and_future_rows_even_on_full_scan(temp_db):
+    from services.quality import _load_quality_data
+
+    _, conn = temp_db
+    dates = trading_dates(10)
+    code = "600001"
+    conn.executemany("INSERT INTO trading_calendar VALUES (?, 'test', 'now')", [(d,) for d in dates])
+    seed_stock(conn, code, "窗口测试", dates, signal_idx=1)
+    conn.executemany(
+        "INSERT INTO stock_trade_status (stock_code, trade_date, is_trading, source) "
+        "VALUES (?, ?, 1, 'test')", [(code, d) for d in dates],
+    )
+    # 8/10 恰好触发顺序扫描，缩短窗口则走索引。两种路径都应只返回窗口内数据。
+    for end in (8, 7):
+        raw, adj, limits, status = _load_quality_data(conn, dates[1], dates[end])
+        for group in (raw, adj, limits, status):
+            assert sorted(row["trade_date"] for row in group[code]) == dates[1:end + 1]
+        assert raw[code][0]["prev_close"] == 5.0  # 窗口外上一交易日仅用于计算前收
+        assert round(raw[code][0]["pct_change_pct"], 4) == 10.0

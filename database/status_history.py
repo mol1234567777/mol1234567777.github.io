@@ -91,17 +91,19 @@ def iter_window_rows(
     conn: sqlite3.Connection, table: str, columns: str, start: str, end: str
 ) -> Iterable[Any]:
     """按日期窗口读取行：窗口覆盖表内大部分数据时改用顺序扫描，避免 SQLite 索引随机回表拖慢读取。"""
+    scan_hint = ""
     try:
         total = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] or 0
         ranged = conn.execute(
             f"SELECT COUNT(*) FROM {table} WHERE trade_date BETWEEN ? AND ?", (start, end)
         ).fetchone()[0] or 0
         if total == 0 or ranged * 5 >= total * 4:
-            return conn.execute(f"SELECT {columns} FROM {table} NOT INDEXED")
+            scan_hint = " NOT INDEXED"
     except sqlite3.Error:
         pass
+    # 扫描方式只影响查询计划，不能把缓冲期或目标日之后的记录带入质检。
     return conn.execute(
-        f"SELECT {columns} FROM {table} WHERE trade_date BETWEEN ? AND ?", (start, end)
+        f"SELECT {columns} FROM {table}{scan_hint} WHERE trade_date BETWEEN ? AND ?", (start, end)
     )
 
 

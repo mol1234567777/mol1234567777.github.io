@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import sqlite3
 import threading
 from collections import Counter, defaultdict
@@ -24,6 +25,7 @@ from config import (
 )
 from utils import safe_float
 from database.repository import source_counts, table_count
+from database.status_history import iter_window_rows
 from services.quality import CHECK_SPECS
 from strategies.screening import (
     LIM_CLOSED, LIM_DOWN_PRICE, LIM_HIT, LIM_LEGACY_IS_LIMIT, LIM_PCT, LIM_SEALED,
@@ -34,6 +36,8 @@ from strategies.screening import (
 from backtest.forward import compute_forward
 from backtest.replay import agg_stats, summarize_forward
 from config import FORWARD_HORIZONS, B_HORIZONS
+
+logger = logging.getLogger("astock")
 
 # 历史股票状态元组下标
 ST_NAME, ST_IS_ST, ST_LIST_STATUS, ST_TRADE_STATUS, ST_IN_UNIVERSE = 0, 1, 2, 3, 4
@@ -107,95 +111,67 @@ class ResearchData:
         # 历史股票状态
         date_idx = self.date_idx
 
-        def _scan_preferred(table: str) -> bool:
-            """窗口覆盖表内大部分日期时顺序扫描比「日期索引 + 随机回表」更快（SQLite 实测）。"""
-            try:
-                total = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] or 0
-                if total == 0:
-                    return True
-                ranged = conn.execute(
-                    f"SELECT COUNT(*) FROM {table} WHERE trade_date BETWEEN ? AND ?", (ws, T)
-                ).fetchone()[0] or 0
-                return ranged * 5 >= total * 4
-            except sqlite3.Error:
-                return False
-
-        status_table_exists = self._table_exists(conn, "stock_status_history")
         self.status_hist: dict[str, list[Any]] = {c: [None] * self.D for c in codes}
-        if status_table_exists:
+        if self._table_exists(conn, "stock_status_history"):
             status_hist = self.status_hist
-            status_sql = (
-                "SELECT stock_code, trade_date, stock_name, is_st, list_status, trade_status, in_universe, "
-                "board, exchange, list_date, is_delisting, status_source FROM stock_status_history "
-            )
-            if _scan_preferred("stock_status_history"):
-                status_sql += "NOT INDEXED"
-                status_iter = conn.execute(status_sql)
-            else:
-                status_iter = conn.execute(status_sql + "WHERE trade_date BETWEEN ? AND ?", (ws, T))
-            for r in status_iter:
+            # 绝大多数股票在窗口内连续多日状态相同，按全部字段复用不可变元组。
+            states: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+            for r in iter_window_rows(
+                conn, "stock_status_history",
+                "stock_code, trade_date, stock_name, is_st, list_status, trade_status, in_universe, "
+                "board, exchange, list_date, is_delisting, status_source", ws, T,
+            ):
                 arr = status_hist.get(r[0])
                 if arr is None:
                     continue
                 i = date_idx.get(r[1])
                 if i is not None:
-                    arr[i] = (r[2], r[3], r[4], r[5], int(r[6] or 0), r[7], r[8], r[9],
-                              int(r[10] or 0), r[11])
+                    state = (r[2], r[3], r[4], r[5], int(r[6] or 0), r[7], r[8], r[9],
+                             int(r[10] or 0), r[11])
+                    arr[i] = states.setdefault(state, state)
+            del states
 
-        # V1.2：只使用前复权行情（stock_daily_adjusted）作为价格/量额/换手数据源；
-        # raw 元组由前复权行情派生（prev_close 为前一交易日前复权收盘），供原有筛选/指标接口复用。
-        raw_map = self.raw
-        adj_map = self.adj
-        adj_sql = (
-            "SELECT trade_date, open, high, low, close, volume_shares, amount_yuan, turnover_rate_pct, stock_code "
-            "FROM stock_daily_adjusted "
-        )
-        try:
-            if _scan_preferred("stock_daily_adjusted"):
-                adj_iter = conn.execute(adj_sql + "NOT INDEXED")
-            else:
-                adj_iter = conn.execute(adj_sql + "WHERE trade_date BETWEEN ? AND ?", (ws, T))
-            adj_rows = sorted(adj_iter.fetchall(), key=lambda x: (str(x[8]), str(x[0])))
-        except sqlite3.Error:
-            adj_rows = []
-        last_close: dict[str, float] = {}
-        for r in adj_rows:
-            day, o, h, l, c, vol, amt, turn, code = r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]
-            arr_a = adj_map.get(code)
-            arr_r = raw_map.get(code)
-            i = date_idx.get(day)
-            if arr_a is None or arr_r is None or i is None:
-                continue
-            prev = last_close.get(code)
-            cf = safe_float(c)
-            pf = safe_float(prev)
-            pct = ((cf / pf - 1.0) * 100.0) if (cf is not None and pf is not None and pf > 0) else None
-            arr_a[i] = (o, h, l, c)
-            arr_r[i] = (o, h, l, c, prev, "previous_close_normal", vol, amt, turn, pct)
-            if cf is not None:
-                last_close[code] = cf
+        # 先按交易日下标放入已有数组，再顺序派生前收和涨跌幅。无需把全表另存一份排序，
+        # 也不依赖 SQLite 的返回顺序。停牌和缺失日保留空位，前收沿用窗口内上次有效收盘。
+        for r in iter_window_rows(
+            conn, "stock_daily_adjusted",
+            "stock_code, trade_date, open, high, low, close, volume_shares, amount_yuan, turnover_rate_pct",
+            ws, T,
+        ):
+            bars = self.raw.get(r[0])
+            i = date_idx.get(r[1])
+            if bars is not None and i is not None:
+                bars[i] = r[2:]
+        for code, bars in self.raw.items():
+            adjusted = self.adj[code]
+            prev = None
+            for i, bar in enumerate(bars):
+                if bar is None:
+                    continue
+                o, h, l, c, vol, amt, turn = bar
+                cf = safe_float(c)
+                pct = (cf / prev - 1.0) * 100.0 if cf is not None and prev is not None and prev > 0 else None
+                adjusted[i] = bar[:4]
+                bars[i] = (o, h, l, c, prev, "previous_close_normal", vol, amt, turn, pct)
+                if cf is not None:
+                    prev = cf
 
         lim_cols = {r[1] for r in conn.execute("PRAGMA table_info(stock_limit_info)").fetchall()}
         has_v3 = {"hit_limit_up", "closed_at_limit", "sealed_limit_up"}.issubset(lim_cols)
         if has_v3:
-            lim_sql = (
-                "SELECT stock_code, trade_date, hit_limit_up, closed_at_limit, sealed_limit_up, pool_verified, "
+            lim_fields = (
+                "stock_code, trade_date, hit_limit_up, closed_at_limit, sealed_limit_up, pool_verified, "
                 "limit_up_price, limit_down_price, limit_pct, is_limit_up, computed_is_limit_up, is_limit_up_source, "
-                "limit_rule "
-                "FROM stock_limit_info "
+                "limit_rule"
             )
         else:
-            lim_sql = (
-                "SELECT stock_code, trade_date, computed_is_limit_up, is_limit_up, pool_verified, "
-                "limit_up_price, limit_down_price, limit_pct, is_limit_up_source, limit_rule "
-                "FROM stock_limit_info "
+            lim_fields = (
+                "stock_code, trade_date, computed_is_limit_up, is_limit_up, pool_verified, "
+                "limit_up_price, limit_down_price, limit_pct, is_limit_up_source, limit_rule"
             )
-        if _scan_preferred("stock_limit_info"):
-            lim_iter = conn.execute(lim_sql + "NOT INDEXED")
-        else:
-            lim_iter = conn.execute(lim_sql + "WHERE trade_date BETWEEN ? AND ?", (ws, T))
         lim_map = self.lim
-        for r in lim_iter:
+        labels: dict[str | None, str | None] = {}
+        for r in iter_window_rows(conn, "stock_limit_info", lim_fields, ws, T):
             arr = lim_map.get(r[0])
             if arr is None:
                 continue
@@ -214,20 +190,17 @@ class ResearchData:
                 sealed = legacy if pv == 1 else None
                 source = r[8]
                 rule = r[9] if len(r) > 9 else None
-            arr[i] = (hit, closed, sealed, pv, up, down, lpct, legacy, source, rule)
+            arr[i] = (hit, closed, sealed, pv, up, down, lpct, legacy,
+                      labels.setdefault(source, source), labels.setdefault(rule, rule))
 
         # 封板/炸板/回封记录
         self.seals: dict[tuple[str, int], dict[str, Any]] = {}
         if self._table_exists(conn, "limit_up_seal_records"):
-            seal_sql = (
-                "SELECT trade_date, stock_code, closed_at_limit, sealed_limit_up, broken_limit_up, resealed, "
-                "one_word, open_num, limit_up_type, high_days, sealing_status FROM limit_up_seal_records "
-            )
-            if _scan_preferred("limit_up_seal_records"):
-                seal_iter = conn.execute(seal_sql + "NOT INDEXED")
-            else:
-                seal_iter = conn.execute(seal_sql + "WHERE trade_date BETWEEN ? AND ?", (ws, T))
-            for r in seal_iter:
+            for r in iter_window_rows(
+                conn, "limit_up_seal_records",
+                "trade_date, stock_code, closed_at_limit, sealed_limit_up, broken_limit_up, resealed, "
+                "one_word, open_num, limit_up_type, high_days, sealing_status", ws, T,
+            ):
                 i = date_idx.get(r[0])
                 if i is not None:
                     self.seals[(r[1], i)] = {
@@ -308,14 +281,15 @@ class ResearchData:
             self.daily_status = None
         self.providers_info: dict[str, Any] = {"probes": [], "notes": []}
         try:
-            report_json = settings.export_dir / "latest_collection_report.json"
+            report_json = self.settings.export_dir / "latest_collection_report.json"
             if report_json.exists():
                 payload = json.loads(report_json.read_text(encoding="utf-8"))
-                prov = payload.get("providers") or {}
-                self.providers_info = {"probes": prov.get("probes", []),
-                                       "runtime": prov.get("runtime", {}), "notes": prov.get("notes", [])}
-        except Exception:  # noqa: BLE001
-            pass
+                if (payload.get("run") or {}).get("run_id") == self.run_id:
+                    prov = payload.get("providers") or {}
+                    self.providers_info = {"probes": prov.get("probes", []),
+                                           "runtime": prov.get("runtime", {}), "notes": prov.get("notes", [])}
+        except (OSError, ValueError, AttributeError) as exc:
+            logger.warning("加载数据源报告失败：%s", exc)
         self.target_universe_count = (
             sum(1 for c in codes if self._in_universe(c, self.D - 1)) if self.D > 0 else 0
         )

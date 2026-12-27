@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import base64
 import gzip
+import io
 import json
 import os
 import sqlite3
+import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from config import (
     APP_NAME, APP_VERSION, B_HORIZONS, FORWARD_HORIZONS, LIMITATIONS, MAX_FORWARD_OBSERVATION_DAYS,
@@ -92,12 +94,10 @@ def _load_first_board_safe(settings: Any) -> dict[str, Any] | None:
         return None
 
 
-def collect_payload(rd: Any, settings: Any) -> dict[str, Any]:
-    """从 ResearchData 构建单文件 HTML 所需的自包含数据快照。"""
-    dates: list[str] = list(rd.dates)
+def _iter_stocks(rd: Any) -> Iterator[dict[str, Any]]:
+    """每次只构造一只股票的网页数据，保留离线引擎约定的字段顺序和精度。"""
     D = rd.D
     TS_CODE = {"normal": "n", "suspended": "s", "missing": "m", "not_listed": "p", "unknown": "u"}
-    stocks_payload: list[dict[str, Any]] = []
     for code in sorted(rd.stocks):
         s = rd.stocks[code]
         raw = rd.raw[code]
@@ -113,20 +113,20 @@ def collect_payload(rd: Any, settings: Any) -> dict[str, Any]:
                 bars.append(None)
                 continue
             pending = 1 if (r is not None and str(r[5] or "").endswith("pending")) else 0
+            # 前复权快照的两组开高低收相同，只舍入一次。兼容两组价格不同或缺失的快照。
+            prices = [_num(v, 6) for v in r[:4]] if r is not None else [None] * 4
+            if a is not None and r is not None and a == r[:4]:
+                adjusted = prices
+            else:
+                adjusted = [_num(v, 6) for v in a[:4]] if a is not None else [None] * 4
             row = [
-                _num(r[0], 6) if r is not None else None,
-                _num(r[1], 6) if r is not None else None,
-                _num(r[2], 6) if r is not None else None,
-                _num(r[3], 6) if r is not None else None,
+                *prices,
                 _num(r[6], 0) if r is not None else None,
                 _num(r[7], 0) if r is not None else None,
                 _num(r[8], 6) if r is not None else None,
                 _num(r[9], 6) if r is not None else None,
                 pending,
-                _num(a[0], 6) if a is not None else None,
-                _num(a[1], 6) if a is not None else None,
-                _num(a[2], 6) if a is not None else None,
-                _num(a[3], 6) if a is not None else None,
+                *adjusted,
                 _int_or_none(l[0]) if l is not None else None,
                 _int_or_none(l[1]) if l is not None else None,
                 _int_or_none(l[2]) if l is not None else None,
@@ -142,12 +142,15 @@ def collect_payload(rd: Any, settings: Any) -> dict[str, Any]:
         ls_c = "".join("P" if (x is not None and x[2] == "pre_listing") else "L" for x in st)
         ts_c = "".join(TS_CODE.get((x[3] if x is not None else "unknown"), "u") for x in st)
         names = {str(i): x[0] for i, x in enumerate(st) if x is not None and x[0] and x[0] != s["name"]}
-        stocks_payload.append({
+        yield {
             "c": code, "n": s["name"], "e": s["exchange"], "bd": s["board"], "ld": s["list_date"],
             "ind": s["industry"], "ciu": s["current_in_universe"], "cis": s["current_is_st"],
             "b": bars, "st": st_c, "iu": iu_c, "ls": ls_c, "ts": ts_c, "nm": names,
-        })
+        }
 
+
+def _snapshot_fields(rd: Any, settings: Any) -> dict[str, Any]:
+    """除逐股行情外的快照字段。"""
     seals: dict[str, dict[str, list[Any]]] = {}
     for (code, i), rec in rd.seals.items():
         seals.setdefault(code, {})[str(i)] = [
@@ -203,7 +206,7 @@ def collect_payload(rd: Any, settings: Any) -> dict[str, Any]:
         "schema": SCHEMA_VERSION,
         "app": APP_NAME, "version": APP_VERSION, "phase": PHASE_NAME,
         "generated_at": now_iso(),
-        "trade_date": rd.trade_date, "window_start": rd.window_start, "dates": dates,
+        "trade_date": rd.trade_date, "window_start": rd.window_start, "dates": list(rd.dates),
         "stock_count": len(rd.stocks), "universe_count": rd.target_universe_count,
         "builtin_default_params": normalize_screen_params(SCREEN_DEFAULT),
         "param_limits": {k: list(v) for k, v in SCREEN_LIMITS.items()},
@@ -226,11 +229,43 @@ def collect_payload(rd: Any, settings: Any) -> dict[str, Any]:
         "hot_behavior": _load_hot_model_safe(settings),
         "bottom": _load_bottom_safe(settings),
         "first_board": _load_first_board_safe(settings),
-        "stocks": stocks_payload, "seals": seals,
+        "seals": seals,
         "quality": quality, "issues_by_code": issues_by_code,
         "db_path": str(settings.db_path),
     }
     return payload
+
+
+def collect_payload(rd: Any, settings: Any) -> dict[str, Any]:
+    """为需要完整 Python 字典的调用方保留原接口。"""
+    payload = _snapshot_fields(rd, settings)
+    payload["stocks"] = list(_iter_stocks(rd))
+    return payload
+
+
+def _compress_payload(rd: Any, settings: Any, payload: dict[str, Any] | None) -> tuple[bytes, int]:
+    """流式写入一个 gzip 成员，避免同时保留全量行情、JSON 字符串及其 UTF-8 副本。"""
+    def encode(value: Any) -> bytes:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6, mtime=0) as stream:
+        if payload is not None:
+            stream.write(encode(payload))
+        else:
+            stream.write(b"{")
+            for key, value in _snapshot_fields(rd, settings).items():
+                stream.write(encode(key) + b":")
+                stream.write(encode(value))
+                stream.write(b",")
+            stream.write(b'"stocks":[')
+            for index, stock in enumerate(_iter_stocks(rd)):
+                if index:
+                    stream.write(b",")
+                stream.write(encode(stock))
+            stream.write(b"]}")
+        raw_size = stream.tell()
+    return buffer.getvalue(), raw_size
 
 
 def render_standalone_html(
@@ -241,8 +276,6 @@ def render_standalone_html(
 ) -> dict[str, Any]:
     """渲染单文件 HTML 并写入磁盘；返回生成信息。"""
     t0 = time.time()
-    if payload is None:
-        payload = collect_payload(rd, settings)
     template_path = WEB_STATIC_DIR / "index.html"
     echarts_path = WEB_STATIC_DIR / "echarts.min.js"
     engine_path = WEB_STATIC_DIR / "standalone_engine.js"
@@ -256,12 +289,6 @@ def render_standalone_html(
     echarts_js = echarts_js.replace("</script", "<\\/script")
     engine_js = engine_js.replace("</script", "<\\/script")
 
-    raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    raw_bytes = raw_json.encode("utf-8")
-    # 6 级压缩与 9 级体积仅差约 1%，耗时约为其 1/3，显著缩短每次更新 HTML 的生成时间。
-    gz = gzip.compress(raw_bytes, compresslevel=6)
-    b64 = base64.b64encode(gz).decode("ascii")
-
     src_tag = '<script src="/vendor/echarts.min.js"></script>'
     if src_tag not in html:
         raise RuntimeError("index.html 中未找到 ECharts 脚本标签")
@@ -269,22 +296,30 @@ def render_standalone_html(
     marker = "<script>\n(function(){"
     if marker not in html:
         raise RuntimeError("index.html 中未找到主脚本位置")
-    inject = (
-        '<script id="astock-data" type="application/octet-stream">' + b64 + "</script>\n"
-        "<script>\n// ===== V1.2 单文件离线数据引擎 =====\n" + engine_js + "\n</script>\n"
-    )
-    html = html.replace(marker, inject + marker, 1)
     # 标记为单文件模式（主脚本据此调整文案与交互）
     html = html.replace("<head>", "<head>\n<script>window.ASTOCK_STANDALONE = true;</script>", 1)
+    prefix, suffix = html.split(marker, 1)
+    gz, raw_size = _compress_payload(rd, settings, payload)
 
     out = Path(output_path) if output_path else (Path(__file__).resolve().parent.parent / DEFAULT_HTML_NAME)
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(html, encoding="utf-8", newline="\n")
-    os.replace(tmp, out)
+    # 在目标目录独立写入临时文件，关闭后再替换，避免并发构建互相覆盖临时内容。
+    with tempfile.TemporaryDirectory(dir=out.parent) as folder:
+        tmp = Path(folder) / "index.html"
+        with tmp.open("wb") as f:
+            f.write(prefix.encode("utf-8"))
+            f.write(b'<script id="astock-data" type="application/octet-stream">')
+            # 以 3 字节的倍数分块，仅最后一块可能有 Base64 填充。
+            chunk_size = 3 * 65536
+            for start in range(0, len(gz), chunk_size):
+                f.write(base64.b64encode(gz[start:start + chunk_size]))
+            f.write("</script>\n<script>\n// ===== V1.2 单文件离线数据引擎 =====\n".encode("utf-8"))
+            f.write(engine_js.encode("utf-8"))
+            f.write(("\n</script>\n" + marker + suffix).encode("utf-8"))
+        os.replace(tmp, out)
     return {
         "path": str(out), "bytes": out.stat().st_size, "trade_date": rd.trade_date,
-        "stock_count": len(rd.stocks), "payload_json_bytes": len(raw_bytes),
+        "stock_count": len(rd.stocks), "payload_json_bytes": raw_size,
         "gzip_bytes": len(gz), "elapsed_seconds": round(time.time() - t0, 2),
     }
 
