@@ -24,6 +24,7 @@ on:
       - "database/**"
       - "backtest/**"
       - "web/**"
+      - "cycle/**"
       - "requirements.txt"
 
 permissions:
@@ -134,6 +135,10 @@ jobs:
           rm -rf site && mkdir -p site
           cp "A股异常涨停分析系统.html" site/index.html
           ls -lh site/index.html
+
+      - name: Build independent cycle dashboard
+        timeout-minutes: 12
+        run: timeout 540 node cycle/build.cjs site/cycle || node cycle/build.cjs site/cycle --seed
 
       - name: Save rolling data state to Actions cache
         if: success()
