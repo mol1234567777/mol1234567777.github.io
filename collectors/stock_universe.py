@@ -124,14 +124,27 @@ def parse_sz_list(df: Any, snapshot_date: str, updated_at: str) -> list[dict[str
     return out
 
 
+def _fetch_exchange_list(fetch: Callable[[], Any]) -> Any:
+    """只对断连和超时重试，另一交易所已成功的结果仍可复用。"""
+    from requests.exceptions import ConnectionError as RequestConnectionError, Timeout
+
+    for delay in (2, 5):
+        try:
+            return fetch()
+        except (ConnectionError, TimeoutError, RequestConnectionError, Timeout) as exc:
+            logger.warning("股票列表 %s 暂时不可用，%s 秒后重试：%s", fetch.__name__, delay, exc)
+            time.sleep(delay)
+    return fetch()
+
+
 def fetch_main_board_stocks(snapshot_date: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     updated_at = now_iso()
     errors: dict[str, str] = {}
     sh_df = sz_df = None
     # 沪市与深市官方股票列表互不依赖，并行获取以缩短每次更新前的准备耗时。
     with ThreadPoolExecutor(max_workers=2) as executor:
-        f_sh = executor.submit(fetch_sh_main_board_df)
-        f_sz = executor.submit(fetch_sz_a_share_df)
+        f_sh = executor.submit(_fetch_exchange_list, fetch_sh_main_board_df)
+        f_sz = executor.submit(_fetch_exchange_list, fetch_sz_a_share_df)
         try:
             sh_df = f_sh.result()
         except Exception as exc:  # noqa: BLE001

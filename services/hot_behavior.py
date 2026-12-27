@@ -34,6 +34,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import requests
 
+from services.factor_review import attach_forward_metrics as _attach_forward_metrics, review_bottom
 from utils import now_iso, safe_float
 
 MODEL_NAME = "A股游资行为与趋势拐点选股模型"
@@ -45,6 +46,7 @@ LAUNCH_WEIGHTS = {"price_structure": 25, "volume": 20, "seats": 20, "sector": 20
 RISK_WEIGHTS = {"price_break": 25, "volume_risk": 20, "seat_sell": 25, "sector_weak": 15, "sentiment_risk": 15}
 
 # 底部整理因子体系（按研究方案：6组因子 / 17个细分因子 / 总分100）
+BOTTOM_VERSION = "bottom-v2"
 BOTTOM_DIMENSIONS = [
     {"key": "price_position", "name": "价格位置因子", "weight": 15,
      "desc": "120日价格区间位置（相对低位）+ 近20日涨跌幅（-8%~+8%）"},
@@ -74,8 +76,8 @@ BOTTOM_FACTORS = [
     {"code": "J", "name": "收益率波动收敛", "weight": 5, "desc": "STD(R,20)/STD(R,60)；20日波动低于60日"},
     {"code": "K", "name": "换手率历史分位数", "weight": 5, "desc": "当前20日均换手在自身120日换手率分布中的分位；低分位关注度较低"},
     {"code": "L", "name": "异常放量次数", "weight": 3, "desc": "过去20日 V > 1.5×前20日均量的天数；越少越好"},
-    {"code": "M", "name": "涨停及龙虎榜频次", "weight": 2, "desc": "过去20日涨停/龙虎榜/异常波动次数；越少说明尚未成为热点"},
-    {"code": "N", "name": "下跌日/上涨日成交量比", "weight": 8, "desc": "ΣV(跌)/ΣV(涨)；<0.70抛压明显衰减"},
+    {"code": "M", "name": "涨停及龙虎榜频次", "weight": 2, "desc": "近20日涨停、绝对涨跌幅≥7%与龙虎榜按日期去重，榜单覆盖不足时不给低关注加分"},
+    {"code": "N", "name": "下跌日/上涨日成交量比", "weight": 8, "desc": "4分看20日跌涨量比，4分比较相邻两段10日的下跌量占比，下降得分更高"},
     {"code": "O", "name": "近期创新低次数", "weight": 5, "desc": "过去20日收盘跌破此前20日低点次数；越少下跌趋势越弱"},
     {"code": "P", "name": "低点抬高程度", "weight": 4, "desc": "LLV(L,10)/LLV(L,20)-1；近期低点高于过去20日低点"},
     {"code": "Q", "name": "收盘位置强度", "weight": 3, "desc": "近10日收盘位于日内区间上部次数/均值；下影收回、卖压减弱"},
@@ -102,7 +104,7 @@ BOTTOM_NOTES = [
     "所有指标、权重与阈值为第一版研究假设，需按市值/行业/历史波动继续回测校准；不构成投资建议或收益承诺。",
 ]
 BOTTOM_STARTUP_CRITERIA = [
-    "启动确认模块（与底部整理选股分开）：① 收盘价突破过去20日整理区间上沿；② 当日成交量达到20日均量的1.3~1.8倍；③ 收盘位于当日价格区间上部（≥70%）；④ 所属板块同步走强；⑤ 短期均线开始向上；⑥ 不存在明显高位转弱信号（无长上影、收盘不弱、在MA20上方）。",
+    "前一交易日整理评分≥65分，今天独立确认。① 收盘价突破过去20日整理区间上沿；② 当日成交量达到20日均量的1.3~1.8倍；③ 收盘位于当日价格区间上部（≥70%）；④ 剔除自身后板块平均涨幅为正；⑤ MA5高于昨天；⑥ 不存在明显高位转弱信号（无长上影、收盘不弱、在MA20上方）。",
     "底部整理评分负责寻找潜在标的与持续观察；启动确认信号出现后仍需次日检查价格、成交、板块与风险条件，再决定是否执行。",
     "若跌破整理区间下沿或放量破位，应取消原有底部整理信号并重新评估风险。",
 ]
@@ -880,6 +882,14 @@ def _load_main_snapshot(settings: Any) -> dict[str, Any]:
         if not dates:
             dates = [r[0] for r in conn.execute("SELECT DISTINCT trade_date FROM stock_daily ORDER BY trade_date")]
         date_index = {d: i for i, d in enumerate(dates)}
+        calendar = []
+        if dates and conn.execute("SELECT 1 FROM sqlite_master WHERE name='trading_calendar'").fetchone():
+            calendar = [r[0] for r in conn.execute(
+                "SELECT trade_date FROM trading_calendar WHERE trade_date BETWEEN ? AND ? ORDER BY trade_date",
+                (dates[0], dates[-1]))]
+        has_status_history = bool(conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='stock_status_history'").fetchone()
+            and conn.execute("SELECT 1 FROM stock_status_history LIMIT 1").fetchone())
         basic: dict[str, dict[str, Any]] = {}
         for r in conn.execute(
                 "SELECT stock_code, name, board, list_date, is_st, is_delisting, industry FROM stock_basic"):
@@ -987,6 +997,7 @@ def _load_main_snapshot(settings: Any) -> dict[str, Any]:
         seat_fetch_ok = hb.execute("SELECT COUNT(*) FROM seat_fetches WHERE status IN ('ok','partial')").fetchone()[0]
         seat_fetch_total = hb.execute("SELECT COUNT(*) FROM seat_fetches").fetchone()[0]
         seat_trade_rows = hb.execute("SELECT COUNT(*) FROM lhb_seat_trades").fetchone()[0]
+        lhb_complete = {r[0] for r in hb.execute("SELECT trade_date FROM lhb_fetches WHERE status='ok'")}
         sector_count = hb.execute("SELECT COUNT(*) FROM stock_sector").fetchone()[0]
         bottom_bars_by_code: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
         try:
@@ -1037,9 +1048,9 @@ def _load_main_snapshot(settings: Any) -> dict[str, Any]:
                     pass
     finally:
         hb.close()
-    if not bottom_bars_by_code:
-        # 无扩展历史时回退主库窗口（约90日；正式运行请先采集 bottom_kline 以支持120日因子）
-        for code, bars in bars_by_code.items():
+    # 主库窗口已经包含120日时优先使用同一批前复权价格，不拼接早期缓存的旧复权基准。
+    for code, bars in bars_by_code.items():
+        if len(dates) >= 120 or code not in bottom_bars_by_code:
             bottom_bars_by_code[code] = [
                 (dates[int(b[0])], b[1], b[2], b[3], b[4], b[6], b[7], b[8]) for b in bars]
     bottom_pos_by_code = {code: {str(b[0]): i for i, b in enumerate(bs)}
@@ -1056,8 +1067,9 @@ def _load_main_snapshot(settings: Any) -> dict[str, Any]:
         "bars_by_code": bars_by_code, "pos_by_code": pos_by_code, "limit_set": limit_set,
         "seal_stats": seal_stats, "day_bars": day_bars, "sector_map": sector_map,
         "seat_by_date_code": seat_by_date_code, "seat_by_code_date": seat_by_code_date,
-        "lhb_by_date": lhb_by_date, "lhb_records": lhb_records_by_date_code,
+        "lhb_by_date": lhb_by_date, "lhb_complete": lhb_complete, "lhb_records": lhb_records_by_date_code,
         "seat_profiles": profiles, "seat_perf": perf,
+        "bottom_calendar": calendar or dates, "has_status_history": has_status_history,
         "bottom_bars_by_code": bottom_bars_by_code, "bottom_pos_by_code": bottom_pos_by_code,
         "db_path": str(db_path),
         "data_stats": {
@@ -1209,6 +1221,7 @@ def _precompute_sectors(snapshot: Mapping[str, Any]) -> list[dict[str, dict[str,
                 )
                 metrics[x["sector_code"]] = {
                     "sector_code": x["sector_code"], "strength": round(strength, 1),
+                    "member_count": x["count"], "sum_pct": agg[x["sector_code"]]["sum_pct"],
                     "rank": r1 + 1, "total": n, "avg_pct": round(x["avg_pct"], 2),
                     "up3_ratio": round(x["up3_ratio"], 1), "limit": x["limit"],
                     "ret5": round(x["ret5"], 2), "max_pct": round(x["max_pct"], 2),
@@ -1539,11 +1552,13 @@ def _eligible_stock(code: str, bi: Mapping[str, Any] | None, st: tuple[Any, ...]
         return False
     if not bi:
         return False
-    if bi.get("board") != "主板" or bi.get("is_st") or bi.get("is_delisting") or _is_st_name(bi.get("name")):
-        return False
-    if st is not None:
+    # 有历史状态时按当日名称、板块和资格判断，不能用当前 ST 状态倒推过去。
+    if st is None:
+        if bi.get("board") != "主板" or bi.get("is_st") or bi.get("is_delisting") or _is_st_name(bi.get("name")):
+            return False
+    else:
         sname, s_is_st, s_is_del, s_list_status, s_trade_status, s_board = st
-        if (s_is_st == 1 or s_is_del == 1 or s_list_status == "pre_listing"
+        if (s_is_st != 0 or s_is_del == 1 or s_list_status == "pre_listing"
                 or s_trade_status in ("suspended", "missing", "not_listed")
                 or _is_st_name(sname) or (s_board not in (None, "", "主板"))):
             return False
@@ -1825,38 +1840,43 @@ def _score_one_stock(code: str, name: str, trade_date: str, bars: Sequence[tuple
 
 
 
-def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tuple[Any, ...]],
-                        idx: int, lhb_count20: int, sector_metrics: Mapping[str, Mapping[str, Any]],
-                        sector_map: Mapping[str, tuple[str, str]]) -> dict[str, Any] | None:
-    """底部整理因子体系（研究方案细化版）：6组因子、17个细分因子、总分100。
+def _down_share(returns: Sequence[float], volumes: Sequence[float]) -> float | None:
+    """仅在有方向的交易日比较下跌成交量占比，避免平盘日改变分母。"""
+    moving = sum(v for r, v in zip(returns, volumes) if r != 0)
+    return sum(v for r, v in zip(returns, volumes) if r < 0) / moving if moving else None
 
-    bars 元组: (trade_date, open, high, low, close, turnover_pct, volume, amount)
-    需至少约120日历史数据以计算120日价格位置、ATR60、收益率波动与换手分位。
-    初筛硬条件 + 下跌中继排除后，按17因子分段评分；<65分标记 ignore（仍计入符合初筛数量）。
-    """
-    if idx < 120 or len(bars) < 121:
+
+def _score_bottom_setup(code: str, name: str, bars: Sequence[tuple[Any, ...]],
+                        sector_map: Mapping[str, tuple[str, str]], limit_days: set[str],
+                        lhb_days: set[str], lhb_complete: set[str]) -> dict[str, Any] | None:
+    """只接收截至整理日的120根前复权日线，禁止读入突破日或之后的数据。"""
+    if len(bars) != 120:
         return None
-    b = bars[idx]
-    close = safe_float(b[4]); open_ = safe_float(b[1]); high = safe_float(b[2]); low = safe_float(b[3])
-    turn = safe_float(b[5]); vol = safe_float(b[6]); amount = safe_float(b[7])
-    if None in (close, open_, high, low) or close <= 0 or high <= 0 or low <= 0:
-        return None
-    closes = [float(x[4] or 0.0) for x in bars]
-    highs = [float(x[2] or 0.0) for x in bars]
-    lows = [float(x[3] or 0.0) for x in bars]
-    opens = [float(x[1] or 0.0) for x in bars]
-    vols = [float(x[6] or 0.0) for x in bars]
+    idx = 119
+    trade_date = bars[idx][0]
+    highs = [safe_float(x[2]) for x in bars]
+    lows = [safe_float(x[3]) for x in bars]
+    closes = [safe_float(x[4]) for x in bars]
     turns = [safe_float(x[5]) for x in bars]
-    amts = [float(x[7] or 0.0) for x in bars]
-
-    # 价格位置因子（120日区间 / 20日涨跌）
-    win120 = range(idx - 119, idx + 1)
-    llv120 = min(lows[j] for j in win120); hhv120 = max(highs[j] for j in win120)
-    p120 = ((close - llv120) / (hhv120 - llv120)) if hhv120 > llv120 else 0.5
+    vols = [safe_float(x[6]) for x in bars]
+    amts = [safe_float(x[7]) for x in bars]
+    if any(lo is None or hi is None or c is None or not 0 < lo <= c <= hi
+           for lo, hi, c in zip(lows, highs, closes)):
+        return None
+    if (any(t is None or t < 0 for t in turns)
+            or any(v is None or v <= 0 for v in vols[-40:])
+            or any(a is None or a <= 0 for a in amts[-20:])):
+        return None
+    close = closes[-1]
+    sc = sector_map.get(code)
+    llv120, hhv120 = min(lows), max(highs)
+    if hhv120 <= llv120:
+        return None
+    p120 = (close - llv120) / (hhv120 - llv120)
+    if p120 > 0.35:
+        return None
     win20 = range(idx - 19, idx + 1)
-    prev20 = range(idx - 20, idx)
     hhv20 = max(highs[j] for j in win20); llv20 = min(lows[j] for j in win20)
-    prior20_high = max(highs[j] for j in prev20); prior20_low = min(lows[j] for j in prev20)
     ma20 = sum(closes[j] for j in win20) / 20.0
     gain20 = ((close / closes[idx - 20] - 1.0) * 100.0) if closes[idx - 20] > 0 else 0.0
     range20 = ((hhv20 - llv20) / ma20 * 100.0) if ma20 > 0 else 99.0
@@ -1920,9 +1940,13 @@ def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tu
     for j in range(idx - 19, idx + 1):
         r = (closes[j] / closes[j - 1] - 1.0) if j > 0 and closes[j - 1] > 0 else 0.0
         ret20.append(r)
-    limit_up_count20 = sum(1 for r in ret20 if r >= 0.095)
-    abnormal_swing_count20 = sum(1 for r in ret20 if abs(r) >= 0.07)
-    event_count20 = limit_up_count20 + abnormal_swing_count20 + int(lhb_count20 or 0)
+    days = {b[0] for b in bars[-20:]}
+    swing_days = {b[0] for b, r in zip(bars[-20:], ret20) if abs(r) >= 0.07}
+    limit_up_count20 = len(days & limit_days)
+    lhb_count20 = len(days & lhb_days)
+    abnormal_swing_count20 = len(swing_days)
+    event_count20 = len(days & (swing_days | limit_days | lhb_days))
+    coverage = len(days & lhb_complete)
 
     # 抛压衰减因子
     up_vol = 0.0; down_vol = 0.0
@@ -1950,8 +1974,6 @@ def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tu
     close_pos_today = close_positions[-1]
 
     # 初筛硬条件
-    if p120 > 0.35:
-        return None
     if gain20 < -8.0 or gain20 > 8.0:
         return None
     if range20 > 18.0:
@@ -1967,7 +1989,7 @@ def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tu
     if avg_amt20 < 20_000_000.0:
         return None
     # 下跌中继排除
-    if ma20_slope10 <= -1.0 and all(closes[j] < ma20 for j in range(idx - 4, idx + 1)):
+    if ma20_slope10 <= -1.0 and all(closes[j] < sum(closes[j-19:j+1]) / 20 for j in range(idx - 4, idx + 1)):
         return None
     breakdown_vol = False
     for j in range(idx - 19, idx + 1):
@@ -2042,8 +2064,15 @@ def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tu
     fL = 3.0 if abnormal_vol_count == 0 else (2.0 if abnormal_vol_count == 1 else (1.0 if abnormal_vol_count == 2 else 0.0))
     # M 涨停及龙虎榜频次 2
     fM = 2.0 if event_count20 == 0 else (1.0 if event_count20 == 1 else 0.0)
-    # N 下跌日/上涨日成交量比 8
-    fN = 8.0 if down_up_vol <= 0.60 else (7.0 if down_up_vol <= 0.70 else (5.0 if down_up_vol <= 0.85 else 3.0))
+    if coverage < 20:
+        fM = 0.0
+    # N 同样的20日总量比，抛压加重与减弱应有不同评分。中性变化为2分，无方向时不加分。
+    early = _down_share(ret20[:10], vols[-20:-10])
+    recent = _down_share(ret20[10:], vols[-10:])
+    decay = early - recent if early is not None and recent is not None else None
+    level_points = 4.0 if down_up_vol <= 0.60 else (3.5 if down_up_vol <= 0.70 else (2.5 if down_up_vol <= 0.85 else 1.5))
+    trend_points = 2.0 * (1.0 + decay) if decay is not None else 0.0
+    fN = round(level_points + trend_points, 1)
     # O 近期创新低次数 5
     fO = 5.0 if new_low20 == 0 else (3.0 if new_low20 == 1 else (1.0 if new_low20 == 2 else 0.0))
     # P 低点抬高程度 4
@@ -2072,51 +2101,26 @@ def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tu
     else:
         grade, grade_label = "ignore", "暂不关注"
 
-    # 启动确认模块（与底部整理分开，严格按方案6条件）
-    upper_shadow = ((high - max(open_, close)) / high * 100.0) if high > 0 else 0.0
-    vr20_today = (vols[idx] / (sum(vols[idx - 20:idx]) / 20.0)) if sum(vols[idx - 20:idx]) > 0 else 9.9
-    ma5_prev = sum(closes[j] for j in range(idx - 5, idx)) / 5.0
-    sc = sector_map.get(code)
-    sm = sector_metrics.get(sc[0], {}) if sc and sc[0] else {}
-    sector_sync = bool(sm) and (float(sm.get("avg_pct", 0.0)) > 0.0 or
-                                (sm.get("total", 0) and sm.get("rank", 99) <= sm.get("total", 0) / 2.0))
-    startup_reasons: list[str] = []
-    checks = []
-    if close > prior20_high:
-        checks.append("价格突破：收盘突破过去20日整理区间上沿")
-    if 1.3 <= vr20_today <= 1.8:
-        checks.append(f"成交量放大：当日量达20日均量 {vr20_today:.2f} 倍（1.3~1.8）")
-    if close_pos_today >= 0.70:
-        checks.append(f"收盘位置：位于当日价格区间 {close_pos_today*100:.0f}% 上部")
-    if sector_sync:
-        checks.append("板块联动：所属板块同步走强")
-    if ma5 > ma5_prev or ma5 > ma10:
-        checks.append("趋势确认：短期均线开始向上")
-    if upper_shadow < 6.0 and close > ma20 and close > open_:
-        checks.append("顶部风险：无明显高位转弱信号")
-    startup_confirm = (close > prior20_high and 1.3 <= vr20_today <= 1.8 and close_pos_today >= 0.70
-                       and sector_sync and (ma5 > ma5_prev or ma5 > ma10)
-                       and upper_shadow < 6.0 and close > ma20 and close > open_)
-    startup_reasons = checks if startup_confirm else []
-    if grade == "ignore":
-        buy_status = "暂不关注"
-    else:
-        buy_status = "启动确认信号（待次日确认）" if startup_confirm else "底部整理·持续观察"
-
+    buy_status = "暂不关注" if grade == "ignore" else "底部整理·持续观察"
+    vr20_today = vols[idx] / (sum(vols[idx-20:idx]) / 20.0)
+    pressure_note = "下跌量变化未知"
+    if decay is not None:
+        direction = "下降" if decay >= 0 else "上升"
+        pressure_note = f"下跌量占比{direction} {abs(decay)*100:.1f} 个百分点"
     reasons = [
         f"120日区间位置 {p120*100:.0f}%（相对低位）、20日涨跌 {gain20:+.1f}%",
         f"20日振幅 {range20:.1f}%、偏离MA20 {dev_ma20:.1f}%、20日斜率 {slope20:+.2f}%/日（横盘）",
         f"5日/20日量比 {vr5_20:.2f}（量能收缩）、量能CV {vcv20:.2f}、换手比 {turn_ratio:.2f}",
         f"ATR比 {atr_ratio:.2f}（Atr20 {atr20_pct:.2f}% / Atr60 {atr60_pct:.2f}%）、收益波动比 {vol_ratio:.2f}",
-        f"换手分位 {turn_pctile*100:.0f}%、异常放量 {abnormal_vol_count} 次、涨停/龙虎榜/异动 {event_count20} 次（低关注）",
-        f"下跌/上涨量比 {down_up_vol:.2f}（抛压衰减）、20日新低 {new_low20} 次、低点抬高 {low_rise:+.1f}%",
+        f"换手分位 {turn_pctile*100:.0f}%、异常放量 {abnormal_vol_count} 次、异动 {event_count20} 天，龙虎榜覆盖 {coverage}/20 天",
+        f"下跌/上涨量比 {down_up_vol:.2f}，{pressure_note}、20日新低 {new_low20} 次、低点抬高 {low_rise:+.1f}%",
     ]
     return {
         "trade_date": trade_date, "code": code, "name": name,
         "close": round(close, 2), "pct": round((ret20[-1] * 100.0) if ret20 else 0.0, 2),
         "bottom_score": score, "grade": grade, "grade_label": grade_label,
-        "buy_status": buy_status, "startup_confirm": 1 if startup_confirm else 0,
-        "startup_reasons": startup_reasons,
+        "buy_status": buy_status, "startup_confirm": 0,
+        "startup_reasons": [],
         "sector_code": sc[0] if sc else None, "sector_name": sc[1] if sc else None,
         "dims": dims, "factor_points": factor_points, "reasons": reasons,
         "metrics": {
@@ -2130,13 +2134,71 @@ def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tu
             "event_count20": event_count20, "down_up_vol": round(down_up_vol, 2),
             "new_low20": new_low20, "new_low10": new_low10, "low_rise": round(low_rise, 2),
             "avg_close_pos10": round(avg_close_pos10, 3), "high_close_pos_days": high_close_pos_days,
-            "close_pos_today": round(close_pos_today, 3), "upper_shadow": round(upper_shadow, 2),
+            "close_pos_today": round(close_pos_today, 3),
+            "setup_date": trade_date, "factor_version": BOTTOM_VERSION, "lhb_coverage20": coverage,
+            "pressure_decay_pp": round(decay * 100, 2) if decay is not None else None,
             "ma5": round(ma5, 2), "ma10": round(ma10, 2), "ma20": round(ma20, 2),
             "ma20_slope10": round(ma20_slope10, 2), "vr20_today": round(vr20_today, 2),
             "avg_turn20": round(turn20_avg, 2), "avg_amt20": round(avg_amt20, 0),
-            "sector_sync": sector_sync, "factor_points": factor_points,
+            "factor_points": factor_points,
         },
     }
+
+
+def _score_bottom_stock(code: str, name: str, trade_date: str, bars: Sequence[tuple[Any, ...]],
+                        idx: int, lhb_days: set[str] | None, sector_metrics: Mapping[str, Mapping[str, Any]],
+                        sector_map: Mapping[str, tuple[str, str]], *,
+                        limit_days: set[str] | None = None,
+                        lhb_complete: set[str] | None = None, calendar: Sequence[str] | None = None,
+                        previous_eligible: bool = True, member_pct: float | None = None) -> dict[str, Any] | None:
+    """整理评分和放量突破分属两个交易日。没有前一日合格形态时只评估当天整理。"""
+    if idx < 119 or idx >= len(bars) or bars[idx][0] != trade_date:
+        return None
+    bars = bars[max(0, idx-120):idx+1]
+    if calendar is not None and [b[0] for b in bars[-120:]] != list(calendar[-120:]):
+        return None
+    limit_days = limit_days or set()
+    lhb_complete = lhb_complete or set()
+    lhb_days = lhb_days or set()
+    _, o, high, low, close, _, volume, amount = bars[-1]
+    if any(safe_float(v) is None or float(v) <= 0 for v in (o, high, low, close, volume, amount)):
+        return None
+    if not low <= min(o, close) <= max(o, close) <= high:
+        return None
+    sc = sector_map.get(code)
+    sector = sector_metrics.get(sc[0], {}) if sc else {}
+    # 板块联动不能由信号股自身拉动。独立传入的板块基准可直接用其均值。
+    count = sector.get("member_count")
+    peers = safe_float(sector.get("avg_pct"))
+    if count is not None:
+        peers = ((sector["sum_pct"] - member_pct) / (count - 1)
+                 if count > 1 and member_pct is not None else None)
+    sector_sync = peers is not None and peers > 0
+    can_confirm = (previous_eligible and len(bars) == 121 and sector_sync and high > low
+                   and (calendar is None or (len(calendar) >= 121 and bars[0][0] == calendar[-121]))
+                   and close > o and (close-low)/(high-low) >= 0.7 and (high-close)/high < 0.06)
+    if can_confirm and all(safe_float(b[2]) and safe_float(b[4]) and safe_float(b[6]) for b in bars[-21:-1]):
+        prior = bars[-21:-1]
+        mean_volume = sum(b[6] for b in prior) / 20
+        ratio = volume / mean_volume if mean_volume > 0 else 0
+        # MA5 今日上升等价于今日收盘超过5日前收盘。
+        if (close > max(b[2] for b in prior) and 1.3 <= ratio <= 1.8 and close > bars[-6][4]
+                and close > sum(b[4] for b in bars[-20:]) / 20):
+            setup = _score_bottom_setup(code, name, bars[:-1], sector_map, limit_days, lhb_days, lhb_complete)
+            if setup and prior[-1][4] >= 1.0 and setup["bottom_score"] >= 65:
+                setup.update(trade_date=trade_date, close=round(close, 2),
+                             pct=round((close / prior[-1][4] - 1) * 100, 2), startup_confirm=1,
+                             buy_status="启动确认信号（待次日确认）", startup_reasons=[
+                                 "收盘突破此前20日最高价", f"成交量为此前20日均量的{ratio:.2f}倍",
+                                 f"收盘位置{(close-low)/(high-low):.0%}", f"板块参照涨幅{peers:+.2f}%",
+                                 "MA5较昨日上升", "阳线收于MA20上方且上影较短"])
+                setup["metrics"].update(vr20_today=round(ratio, 2), close_pos_today=round((close-low)/(high-low), 3),
+                                        sector_sync=True, peer_pct=round(peers, 2))
+                return setup
+    result = _score_bottom_setup(code, name, bars[-120:], sector_map, limit_days, lhb_days, lhb_complete)
+    if result:
+        result["metrics"].update(sector_sync=sector_sync, peer_pct=peers)
+    return result
 
 
 def _screen_one_date(snapshot: Mapping[str, Any], date_index: dict[str, int], di: int,
@@ -2146,6 +2208,10 @@ def _screen_one_date(snapshot: Mapping[str, Any], date_index: dict[str, int], di
     market = market_metrics[di]
     sector_m = sector_metrics[di]
     status_map = _load_status_for_date(snapshot["db_path"], d)
+    prior_status = _load_status_for_date(snapshot["db_path"], dates[di-1]) if di else {}
+    market_dates = snapshot.get("bottom_calendar", dates)
+    end = bisect.bisect_right(market_dates, d)
+    calendar = market_dates[max(0, end-121):end]
     basic = snapshot["basic"]
     bars_by_code = snapshot["bars_by_code"]
     pos_by_code = snapshot["pos_by_code"]
@@ -2157,15 +2223,16 @@ def _screen_one_date(snapshot: Mapping[str, Any], date_index: dict[str, int], di
     window_seat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     recent_lhb: set[str] = set()
     recent_lhb20: set[str] = set()
-    recent_lhb20_count: Counter[str] = Counter()
-    for back in range(20):
+    lhb_days: dict[str, set[str]] = defaultdict(set)
+    for back in range(21):
         j = di - back
         if j < 0:
             break
         dd = dates[j]
         for lc in lhb_by_date.get(dd, set()):
-            recent_lhb20.add(lc)
-            recent_lhb20_count[lc] += 1
+            if back < 20:
+                recent_lhb20.add(lc)
+            lhb_days[lc].add(dd)
     for back in range(5):
         j = di - back
         if j < 0:
@@ -2180,12 +2247,19 @@ def _screen_one_date(snapshot: Mapping[str, Any], date_index: dict[str, int], di
     bottom_bars_by_code = snapshot.get("bottom_bars_by_code") or {}
     bottom_pos_by_code = snapshot.get("bottom_pos_by_code") or {}
     universe_count = 0
+    unknown_st = 0
     for code, bars in bars_by_code.items():
         if not _is_main_board(code):
             continue
         bi = basic.get(code)
-        if not _eligible_stock(code, bi, status_map.get(code), d):
+        status = status_map.get(code)
+        if snapshot.get("has_status_history") and (status is None or status[1] is None):
+            if di in pos_by_code[code]:
+                unknown_st += 1
             continue
+        if not _eligible_stock(code, bi, status, d):
+            continue
+        name = (status[0] if status else None) or bi["name"]
         pos = pos_by_code[code]
         i = pos.get(di)
         if i is None or i < 20:
@@ -2198,20 +2272,30 @@ def _screen_one_date(snapshot: Mapping[str, Any], date_index: dict[str, int], di
         universe_count += 1
         try:
             res = _score_one_stock(
-                code, bi["name"], d, bars, i, snapshot, market, sector_m, sector_map,
+                code, name, d, bars, i, snapshot, market, sector_m, sector_map,
                 window_seat, recent_lhb, seat_counts, snapshot["seat_by_code_date"], dates, di,
                 recent_lhb20=recent_lhb20)
+        except Exception:  # noqa: BLE001 - 其他模型异常不影响整理评分
+            pass
+        else:
+            results.append(res)
+        try:
             bb = bottom_bars_by_code.get(code)
             bpos = bottom_pos_by_code.get(code)
             bidx = bpos.get(d) if bpos else None
-            if bb and bidx is not None:
-                bres = _score_bottom_stock(code, bi["name"], d, bb, bidx,
-                                           recent_lhb20_count.get(code, 0), sector_m, sector_map)
+            if bb and bidx is not None and bidx >= 119 and len(calendar) >= 120:
+                prev = prior_status.get(code)
+                prior_ok = bool(prev and prev[1] == 0 and prev[4] == "normal"
+                                and _eligible_stock(code, bi, prev, dates[di-1]))
+                bres = _score_bottom_stock(
+                    code, name, d, bb, bidx, lhb_days[code], sector_m, sector_map,
+                    limit_days={dates[j] for j in range(di-20, di+1) if (code, j) in limit_set},
+                    lhb_complete=snapshot.get("lhb_complete"),
+                    calendar=calendar, previous_eligible=prior_ok, member_pct=safe_float(b[5]))
                 if bres is not None:
                     bottom_all.append(bres)
-        except Exception:  # noqa: BLE001 - 单只股票异常隔离
+        except (ValueError, TypeError, ArithmeticError):
             continue
-        results.append(res)
 
     launch_pool = sorted([x for x in results if x["start_score"] >= 60.0],
                          key=lambda x: (-x["start_score"], -x["top_risk_score"], x["code"]))[:25]
@@ -2238,7 +2322,7 @@ def _screen_one_date(snapshot: Mapping[str, Any], date_index: dict[str, int], di
         "trade_date": d, "market": market, "universe_count": universe_count,
         "launch_count": len(launch_pool), "risk_count": len(risk_pool),
         "signal_count": len(selected), "signals": selected,
-        "bottom_count": len(bottom_all), "bottom_signals": bottom_picks,
+        "bottom_count": len(bottom_all), "bottom_signals": bottom_picks, "unknown_st": unknown_st,
         "all_results": results,
     }
 
@@ -2296,7 +2380,8 @@ def _save_screen_result(conn: sqlite3.Connection, result: Mapping[str, Any], gen
             "picked_count, avg_score, meta_json) VALUES (?,?,?,?,?,?,?)",
             (d, generated_at, int(result.get("universe_count", 0)), int(result.get("bottom_count", 0)),
              len(b_rows), round(sum(b_scores) / len(b_scores), 1) if b_scores else None,
-             json.dumps({"weights": BOTTOM_WEIGHTS}, ensure_ascii=False)))
+             json.dumps({"weights": BOTTOM_WEIGHTS, "version": BOTTOM_VERSION,
+                         "unknown_st": result.get("unknown_st", 0)}, ensure_ascii=False)))
         conn.execute(
             "INSERT OR REPLACE INTO model_runs(trade_date, model_version, generated_at, market_stage, "
             "market_sentiment_score, market_json, universe_count, launch_count, risk_count, signal_count, meta_json) "
@@ -2518,58 +2603,6 @@ def _group_stats(signals: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "down_prob_f5": round(sum(1 for s in signals if s.get("f5") is not None and float(s["f5"]) < 0) /
                               max(1, len([s for s in signals if s.get("f5") is not None])) * 100, 1) if any(s.get("f5") is not None for s in signals) else None,
     }
-
-
-def _attach_forward_metrics(signals_by_date: dict[str, list[dict[str, Any]]], main_db: Path) -> None:
-    codes = {s["code"] for lst in signals_by_date.values() for s in lst}
-    if not codes or not main_db.exists():
-        return
-    series: dict[str, tuple[list[str], list[float], list[float], list[float], list[float]]] = {}
-    try:
-        conn = sqlite3.connect(str(main_db), timeout=30.0)
-        try:
-            rows = conn.execute(
-                "SELECT stock_code, trade_date, open, high, low, close FROM stock_daily_adjusted "
-                "WHERE close IS NOT NULL ORDER BY stock_code, trade_date").fetchall()
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001
-        return
-    tmp: dict[str, list[tuple[str, float, float, float, float]]] = defaultdict(list)
-    for code, d, o, h, l, c in rows:
-        if code in codes:
-            tmp[code].append((d, float(o or c), float(h or c), float(l or c), float(c)))
-    for code, vals in tmp.items():
-        series[code] = ([v[0] for v in vals], [v[1] for v in vals], [v[2] for v in vals],
-                        [v[3] for v in vals], [v[4] for v in vals])
-    for date, signals in signals_by_date.items():
-        for s in signals:
-            item = series.get(s["code"])
-            if not item:
-                s.update(f1=None, f5=None, f10=None, mfe10=None, mae10=None, next_tradable=None)
-                continue
-            dts, opens, highs, lows, closes = item
-            idx = bisect.bisect_left(dts, date)
-            if idx >= len(dts) or dts[idx] != date or not closes[idx]:
-                s.update(f1=None, f5=None, f10=None, mfe10=None, mae10=None, next_tradable=None)
-                continue
-            base = closes[idx]
-            for n in (1, 5, 10):
-                j = idx + n
-                s[f"f{n}"] = round((closes[j] / base - 1) * 100, 2) if j < len(closes) and closes[j] else None
-            j_end = min(len(closes), idx + 11)
-            if j_end > idx + 1:
-                s["mfe10"] = round((max(highs[idx + 1:j_end]) / base - 1) * 100, 2)
-                s["mae10"] = round((min(lows[idx + 1:j_end]) / base - 1) * 100, 2)
-            else:
-                s["mfe10"] = None
-                s["mae10"] = None
-            # 次日一字涨停：次日最高=最低且涨幅接近涨停，视为不可成交
-            if idx + 1 < len(closes):
-                one_word = (highs[idx + 1] == lows[idx + 1] and (closes[idx + 1] / base - 1) * 100 >= 9.5)
-                s["next_tradable"] = not one_word
-            else:
-                s["next_tradable"] = None
 
 
 def _empty_hot_behavior_payload() -> dict[str, Any]:
@@ -2825,20 +2858,30 @@ def load_bottom_payload(settings: Any) -> dict[str, Any]:
                 "sector_code": r.get("sector_code"), "sector_name": r.get("sector_name"),
                 "dims": dims, "reasons": reasons, "metrics": metrics,
             })
-        _attach_forward_metrics(candidates_by_date, Path(settings.db_path))
+        calendar = _attach_forward_metrics(candidates_by_date, Path(settings.db_path))
         all_c = [c for lst in candidates_by_date.values() for c in lst]
+        try:
+            latest_version = json.loads(runs[0].get("meta_json") or "{}").get("version", "legacy")
+        except (ValueError, AttributeError):
+            latest_version = "legacy"
+        current = [r for r in all_c if r["metrics"].get("factor_version", "legacy") == latest_version]
         performance = {
-            "all": _group_stats(all_c),
-            "quality": _group_stats([c for c in all_c if c.get("grade") == "quality"]),
-            "observe": _group_stats([c for c in all_c if c.get("grade") == "observe"]),
-            "potential": _group_stats([c for c in all_c if c.get("grade") == "potential"]),
-            "startup": _group_stats([c for c in all_c if c.get("startup_confirm")]),
+            "all": _group_stats(current),
+            "quality": _group_stats([c for c in current if c.get("grade") == "quality"]),
+            "observe": _group_stats([c for c in current if c.get("grade") == "observe"]),
+            "potential": _group_stats([c for c in current if c.get("grade") == "potential"]),
+            "startup": _group_stats([c for c in current if c.get("startup_confirm")]),
         }
         enriched_runs = []
         for r in runs:
             d = r["trade_date"]
             day_c = candidates_by_date.get(d, [])
+            try:
+                run_meta = json.loads(r.get("meta_json") or "{}")
+            except (ValueError, TypeError):
+                run_meta = {}
             enriched_runs.append({
+                "unknown_st": run_meta.get("unknown_st"),
                 "date": d, "universe": r.get("universe_count"), "qualified": r.get("qualified_count"),
                 "picked": r.get("picked_count"), "avg_score": r.get("avg_score"),
                 "generated_at": r.get("generated_at"),
@@ -2856,8 +2899,8 @@ def load_bottom_payload(settings: Any) -> dict[str, Any]:
             latest_market = {}
         meta = {
             "model_name": "底部整理选股模型",
-            "description": "底部生命周期：价格横盘 + 成交量逐渐平稳 + 市场关注度较低；重点寻找结构改善与观察买点（不因低价直接买入）",
-            "version": MODEL_VERSION,
+            "description": "先识别低位整理，再独立检查下一交易日的量价突破。",
+            "version": latest_version,
             "generated_at": latest.get("generated_at"),
             "dimensions": BOTTOM_DIMENSIONS, "weights": BOTTOM_WEIGHTS, "factors": BOTTOM_FACTORS,
             "grades": BOTTOM_GRADES, "criteria": BOTTOM_CRITERIA, "notes": BOTTOM_NOTES,
@@ -2869,6 +2912,7 @@ def load_bottom_payload(settings: Any) -> dict[str, Any]:
             "empty": False, "meta": meta,
             "dates": [r["trade_date"] for r in runs], "runs": enriched_runs,
             "candidates_by_date": {d: candidates_by_date.get(d, []) for d in [r["trade_date"] for r in runs]},
+            "review": review_bottom(candidates_by_date, calendar),
             "total_candidates": len(all_c), "total_days": len(runs),
             "latest_date": latest["trade_date"], "performance": performance,
             "latest_market": meta["latest_market"],
@@ -2889,7 +2933,8 @@ def export_bottom_csv(settings: Any, trade_date: str | None = None) -> str:
                 "5日/20日量比", "量能CV", "换手比", "ATR20/ATR60", "收益std20/std60", "换手率120日分位",
                 "异常放量次数", "涨停/龙虎榜/异动次数", "下跌/上涨量比", "20日创新低次数", "低点抬高%",
                 "近10日收盘位置均值", "20日均换手%", "20日均成交额(元)", "理由",
-                "次日收益%", "5日收益%", "10日收益%", "10日MFE%", "10日MAE%"])
+                "次日收益%", "5日收益%", "10日收益%", "10日MFE%", "10日MAE%",
+                "模型版本", "整理评分日", "下跌量占比降幅(百分点)", "20日收益%", "次开至5日%", "次开至10日%", "次开至20日%"])
     for d in dates:
         for c in (payload.get("candidates_by_date") or {}).get(d, []):
             m = c.get("metrics") or {}
@@ -2902,7 +2947,9 @@ def export_bottom_csv(settings: Any, trade_date: str | None = None) -> str:
                         m.get("new_low20"), m.get("low_rise"), m.get("avg_close_pos10"),
                         m.get("avg_turn20"), m.get("avg_amt20"),
                         "；".join(c.get("reasons") or []), c.get("f1"), c.get("f5"), c.get("f10"),
-                        c.get("mfe10"), c.get("mae10")])
+                        c.get("mfe10"), c.get("mae10"), m.get("factor_version", "legacy"),
+                        m.get("setup_date", d), m.get("pressure_decay_pp"), c.get("f20"),
+                        c.get("open5"), c.get("open10"), c.get("open20")])
     return buf.getvalue()
 
 
