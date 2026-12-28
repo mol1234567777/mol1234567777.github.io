@@ -136,7 +136,18 @@ jobs:
           cp "A股异常涨停分析系统.html" site/index.html
           ls -lh site/index.html
 
+      - name: Restore independent market flow history
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: cycle-market-cache.json
+          key: cycle-market-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            cycle-market-v1-
+
       - name: Build independent cycle dashboard
+        env:
+          CYCLE_MARKET_CACHE: cycle-market-cache.json
         timeout-minutes: 12
         run: timeout 540 node cycle/build.cjs site/cycle || node cycle/build.cjs site/cycle --seed
 

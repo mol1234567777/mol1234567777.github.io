@@ -9,11 +9,11 @@
 <body>
 <header><div class="wrap top">
 <div class="brand"><svg viewBox="0 0 40 40" width="38" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#087859"/><path d="M7 26L16 13l6 8 8-11M10 31l7-9 5 7 10-13" fill="none" stroke="#fff" stroke-width="3.1" stroke-linejoin="round"/><circle cx="31" cy="10" r="3" fill="#cdff82"/></svg>知周期</div>
-<nav><button id="home" class="active"><i data-i="grid"></i>选股工作台</button><button id="cycles"><i data-i="pulse"></i>板块周期</button><button id="watch"><i data-i="star"></i>我的自选 <small id="watchN"></small></button><button id="help"><i data-i="book"></i>模型说明</button></nav>
+<nav><button id="home" class="active"><i data-i="grid"></i>选股工作台</button><button id="cycles"><i data-i="pulse"></i>板块周期</button><button id="marketTab">市场资金</button><button id="watch"><i data-i="star"></i>我的自选 <small id="watchN"></small></button><button id="help"><i data-i="book"></i>模型说明</button></nav>
 <div class="sync"><span class="led"></span><span id="date"></span><button id="refresh" title="检查行情及财报更新" aria-label="检查行情及财报更新"><i data-i="refresh"></i></button></div>
 </div></header>
 <main class="wrap">
-<section class="intro"><div><h1 id="title">周期价值选股</h1><p id="caption"></p></div><div class="tools"><button class="btn" id="save"><i data-i="download"></i>导出 CSV</button><button id="tune" class="btn primary"><i data-i="tune"></i>筛选条件</button></div></section>
+<section id="marketView" hidden></section><section class="intro"><div><h1 id="title">周期价值选股</h1><p id="caption"></p></div><div class="tools"><button class="btn" id="save"><i data-i="download"></i>导出 CSV</button><button id="tune" class="btn primary"><i data-i="tune"></i>筛选条件</button></div></section>
 <div id="notice" hidden></div>
 <div id="cycleView" hidden></div><section id="stats"></section>
 <div class="workspace">
@@ -29,5 +29,5 @@
 </main>
 <dialog id="modal"><div id="mHead"><h2></h2><button aria-label="关闭" id="close"><i data-i="close"></i></button></div><div id="mBody"></div></dialog>
 <div id="toast" role="status"></div>
-<script src="data.js"></script><script src="model.js"></script><script src="refresh.js"></script><script src="sectors.js"></script><script src="long.js"></script><script src="long-data.js"></script><script src="timeline.js"></script><script src="panel.js"></script><script src="app.js"></script>
+<script src="data.js"></script><script src="model.js"></script><script src="refresh.js"></script><script src="sectors.js"></script><script src="long.js"></script><script src="long-data.js"></script><script src="timeline.js"></script><script src="panel.js"></script><script src="app.js"></script><script src="market-feed.js"></script><script src="market.js"></script>
 </body></html>

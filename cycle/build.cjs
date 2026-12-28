@@ -14,11 +14,21 @@ function check(d){
 async function build(){
  let data=JSON.parse(require('node:zlib').gunzipSync(fs.readFileSync(__dirname+'/seed.json.gz')))
  check(data)
+ const feed=require('./market-feed.js')
+ let market=JSON.parse(read('market.json'))
+ const cache=process.env.CYCLE_MARKET_CACHE
+ if(cache&&fs.existsSync(cache))try{
+  market=feed.merge(market,JSON.parse(fs.readFileSync(cache,'utf8')))
+ }catch{console.warn('Ignoring invalid market cache')}
  if(!process.argv.includes('--seed'))for(const url of ['https://mol1234567777.github.io/cycle/','https://cycle-lens-ashares-7777.surprisingsaffron32.chatgpt.site/api/latest']){
   try{
    const r=await fetch(url,{headers:{'User-Agent':'CycleLens/1.0 (+https://mol1234567777.github.io/cycle/)'},signal:AbortSignal.timeout(30000),cache:'no-store'})
    if(!r.ok)throw Error(String(r.status))
-   const d=url.endsWith('/')?JSON.parse((await r.text()).split('window.snapshot=')[1].split(';</script>')[0]):await r.json()
+   const page=url.endsWith('/')?await r.text():''
+   if(page.includes('window.flowSeed=')){
+    try{market=feed.merge(market,JSON.parse(page.split('window.flowSeed=')[1].split(';</script>')[0]))}catch{console.warn('invalid market history')}
+   }
+   const d=page?JSON.parse(page.split('window.snapshot=')[1].split(';</script>')[0]):await r.json()
    check(d)
    if(d.day>=data.day)data=d
   }catch(e){console.warn(url,e.message)}
@@ -31,9 +41,14 @@ async function build(){
  const rows=check(data)
  const groups=Sectors.summarize(rows)
  data.cloud={matched:rows.filter(r=>Lens.match(r,Lens.defs)).length,completed:new Date().toISOString(),groups}
+ if(!process.argv.includes('--seed'))try{
+  market=await feed.update(market)
+ }catch(e){console.warn('::warning::保留市场快照 '+e.message)}
+ if(cache)fs.writeFileSync(cache,JSON.stringify(market))
+ console.log('Market',market.at(-1).day,Object.keys(market.at(-1).boards).length)
  const html=read('index.html').replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+read('style.css')+'</style>')
  .replace(/<script src="([^"]+)"><\/script>/g,(_,file)=>{
-   if(file==='long-data.js')return ''
+   if(file==='long-data.js')return '<script>window.flowSeed='+JSON.stringify(market).replaceAll('<','\\u003c')+';</script>'
    const js=file==='data.js'?'window.snapshot='+JSON.stringify(data).replaceAll('<','\\u003c')+';':read(file)
    return '<script>'+js+'</script>'
  })
