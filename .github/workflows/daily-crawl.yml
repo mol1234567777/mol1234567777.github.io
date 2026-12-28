@@ -2,8 +2,8 @@ name: Daily A-Share Crawl & Pages
 
 on:
   schedule:
-    # 上海时间 16:35 / 17:35（UTC 08:35 / 09:35），周一到周五；第二个时间作备份重试
-    - cron: "35 8 * * 1-5"
+    # 上海时间 16:00 / 17:35（UTC 08:00 / 09:35），周一到周五；第二个时间作备份重试
+    - cron: "0 8 * * 1-5"
     - cron: "35 9 * * 1-5"
   workflow_dispatch:
     inputs:
