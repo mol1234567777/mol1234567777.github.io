@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import logging
 import re
@@ -137,6 +138,39 @@ class _WebHandler(BaseHTTPRequestHandler):
         self._send(200, body, "text/csv; charset=utf-8", cache="no-store",
                    extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
+    def _request_allowed(self, method: str) -> bool:
+        """Block browser-originated cross-site writes and loopback DNS rebinding."""
+        host = self.headers.get("Host", "")
+        try:
+            addr = urlsplit("//" + host)
+            if not addr.hostname or addr.username or addr.password or addr.path or addr.query or addr.fragment:
+                return False
+            port = addr.port or 80
+            bound = ipaddress.ip_address(self.server.server_address[0])
+            if bound.is_loopback:
+                name = addr.hostname.lower().rstrip(".")
+                if name != "localhost" and not ipaddress.ip_address(name).is_loopback:
+                    return False
+                if port != self.server.server_address[1]:
+                    return False
+            if method == "GET":
+                return True
+            if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+                return False
+            for key in ("Origin", "Referer"):
+                value = self.headers.get(key)
+                if value:
+                    source = urlsplit(value)
+                    if (source.scheme != "http" or source.username or source.password
+                            or source.hostname != addr.hostname or (source.port or 80) != port):
+                        return False
+            if method in ("POST", "PUT") and int(self.headers.get("Content-Length", "0")) > 0:
+                if self.headers.get_content_type() != "application/json":
+                    return False
+            return True
+        except (ValueError, TypeError):
+            return False
+
     def _read_json(self) -> dict[str, Any]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -185,6 +219,9 @@ class _WebHandler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         try:
+            if not self._request_allowed(method):
+                self._json({"error": "拒绝跨站请求或无效 Host"}, 403)
+                return
             parsed = urlsplit(self.path)
             path = unquote(parsed.path)
             qs = parse_qs(parsed.query)
@@ -203,7 +240,7 @@ class _WebHandler(BaseHTTPRequestHandler):
             return
         except Exception as exc:  # noqa: BLE001
             logger.exception("web 请求处理失败：%s %s", method, self.path)
-            self._json({"error": f"服务器内部错误：{type(exc).__name__}: {exc}"}, 500)
+            self._json({"error": "服务器内部错误，请查看本地日志"}, 500)
 
     def _handle_get(self, path: str, q1: Any) -> None:
         if path in ("/", "/index.html"):
@@ -426,7 +463,9 @@ class _WebHandler(BaseHTTPRequestHandler):
         if path == "/api/update" and method == "POST":
             body = self._read_json()
             date = body.get("date") or None
-            force = bool(body.get("force", False))
+            force = body.get("force", False)
+            if not isinstance(force, bool):
+                raise ValueError("force 必须为 JSON 布尔值")
             res = self.context.update_task.start(requested_date=date, force=force)
             self._json(res, status=202 if res.get("started") else 200)
             return
@@ -451,7 +490,7 @@ def create_http_server(settings: Any, host: str = "127.0.0.1", port: int = 8765
 
 
 def run_web_server(settings: Any, host: str = "127.0.0.1", port: int = 8765,
-                   no_browser: bool = False, verbose: bool = False) -> int:
+                   no_browser: bool = True, verbose: bool = False) -> int:
     if not settings.db_path.exists():
         print(f"数据库不存在：{settings.db_path}\n请先运行：python main.py collect（或 python main.py init-db）", file=sys.stderr)
         return 1

@@ -31,7 +31,7 @@ function setData(next){
  const sel=$('#industry'), before=sel.value
  sel.innerHTML='<option value="">全部行业</option>'+[...new Set(rows.map(x=>x.ind))].sort((a,b)=>a.localeCompare(b,'zh')).map(x=>`<option>${esc(x)}</option>`).join('')
  sel.value=before
- $('#foot').textContent+=data.cloud?' · 云端默认入选 '+data.cloud.matched+' 家 · '+new Date(data.cloud.completed).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 更新':data.direct?' · 东方财富直连':' · 内置快照'
+ $('#foot').textContent+=data.cloud?' · 云端默认入选 '+data.cloud.matched+' 家 · '+new Date(data.cloud.completed).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})+' 更新':' · 内置云端快照'
  groups=data.cloud?.groups||Sectors.summarize(rows)
  render()
 }
@@ -209,44 +209,24 @@ document.addEventListener('click',e=>{
 function warn(msg){
  $('.led').classList.toggle('warn',!!msg);$('#notice').hidden=!msg;$('#notice').textContent=msg
 }
-async function refresh(manual=false){
- const btn=$('#refresh')
- btn.disabled=true;btn.classList.add('busy')
- try{
-  let latest
-  latest=await Updates.pull(data,msg=>$('#date').textContent=msg)
-  if(latest.history5?.dates.at(-1)!==latest.day||latest.history5.quarters.length!==20)throw Error('history')
-  if(latest.day>data.day||latest.day===data.day&&latest.cloud&&latest.cloud.completed!==data.cloud?.completed){
-   const nextRows=Lens.evaluate(latest)
-   if(nextRows.length<rows.length*.85)throw Error('coverage')
-   setData(latest)
-   await Updates.save(latest).catch(()=>toast('数据已更新，本机缓存不可用'))
-  }else if(manual)toast('已读取最近一次完整快照')
-  warn(Date.now()-Date.parse(data.day)>5*86400000?'最近行情已超过 5 天，请核对交易日和数据来源。':'')
- }catch(err){
-  console.warn('行情检查未完成',err)
-  warn('联网更新未完成，当前保留 '+data.day+' 的完整数据。可点右上角重试。')
- }finally{
-  btn.disabled=false;btn.classList.remove('busy');btn.title='检查行情及财报更新'
-  $('#date').textContent=(data.cloud?'云端 ':'行情 ')+data.day
+// Cloud Actions is the only data collection path. The visitor never queries
+// market-data providers, even on initial load, online events, or manual refresh.
+function refreshPublished(){
+ if(location.protocol==='file:'){
+  toast('离线文件仅展示已下载的云端快照，请联网打开网站获取新版。')
+  return
  }
+ const url=new URL(location.href)
+ url.searchParams.set('_snapshot',String(Date.now()))
+ location.replace(url.toString())
 }
-$('#refresh').onclick=()=>refresh(true)
+$('#refresh').onclick=refreshPublished
 setData(data)
-async function start(){
- try{
-  const cached=await Updates.load()
-  if(cached?.day>data.day&&cached.history5?.dates.at(-1)===cached.day&&Lens.evaluate(cached).length>=rows.length*.85)setData(cached)
- }catch{}
- if(navigator.onLine)await refresh()
- else warn('离线浏览 · 行情截至 '+data.day)
-}
-start()
-window.addEventListener('online',()=>{if(!$('#refresh').disabled)refresh()})
-setInterval(()=>{
- const local=new Date(Date.now()+28800000).toISOString()
- if(!document.hidden&&navigator.onLine&&!$('#refresh').disabled&&local.slice(0,10)>data.day&&local.slice(11,16)>='15:30')refresh()
-},1800000)
+const localNow=new Date(Date.now()+28800000).toISOString()
+const localDay=localNow.slice(0,10)
+if(!navigator.onLine||location.protocol==='file:')warn('离线浏览 · 云端行情截至 '+data.day)
+else if(localNow.slice(11,16)>='16:00'&&localDay>data.day&&![0,6].includes(new Date(localDay).getUTCDay()))
+ warn('云端行情截至 '+data.day+'。若今日为交易日，请等待盘后后台采集完成。')
 if(location.protocol!=='file:'){
  const link=document.createElement('a')
  link.href='./index.html'

@@ -35,26 +35,38 @@ const LongView=(()=>{
   const dates=history.dates.slice()
   if(same)dates.pop()
   dates.push(day)
-  const skip=first(dates,5),prices={}
+  const skip=first(dates,5),prices={},breaks={}
   for(const c of new Set([...Object.keys(history.prices),...quotes.keys()])){
    const seq=history.prices[c]?decode(history.prices[c]):Array(history.dates.length).fill(0)
    const quote=quotes.get(c),change=quote?.[7],anchor=seq.at(-1)
-   let next=0
+   let next=0,boundary=history.breaks?.[c]
    if(quote?.[1]>0&&Number.isFinite(change)&&change>-100){
     next=Math.round(anchor>0?anchor*(1+change/100):quote[1]*1000)
-    if(!anchor)seq.fill(0)
+    // A missing quotation breaks the adjusted-return chain. Preserve older
+    // observations but never link across the gap, even if this week is replaced.
+    if(!anchor&&seq.some(x=>x>0))boundary=day
    }
-   if(same)seq.pop()
+   if(same){
+    seq.pop()
+    if(boundary===last)boundary=day
+   }
    seq.push(next)
-   if(seq.some(x=>x>0))prices[c]=encode(seq.slice(skip))
+   const kept=seq.slice(skip)
+   if(kept.some(x=>x>0)){
+    prices[c]=encode(kept)
+    if(boundary&&boundary>dates[skip])breaks[c]=boundary
+   }
   }
-  return {...history,dates:dates.slice(skip),prices}
+  return {...history,dates:dates.slice(skip),prices,breaks}
  }
  function stock(h,r,years){
   if(!h?.prices[r.c])return null
   const seq=decode(h.prices[r.c]),start=first(h.dates,years)
   if(seq.length!==h.dates.length||!seq.at(-1))return null
-  const i=Math.max(start,seq.findLastIndex(v=>v<=0)+1)
+  const boundary=h.breaks?.[r.c]
+  const segment=boundary?h.dates.findIndex(d=>d>=boundary):0
+  if(segment<0)return null
+  const i=Math.max(start,segment,seq.findLastIndex(v=>v<=0)+1)
   if(seq.length-i<2)return null
   const factor=r.price/seq.at(-1)
   return {a:seq.slice(i).map(v=>v*factor),dates:h.dates.slice(i),full:i===start}

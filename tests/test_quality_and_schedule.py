@@ -105,3 +105,5 @@ def test_cli_parser_has_expected_commands():
         assert args.command == argv[0]
     args = parser.parse_args(["web", "--port", "8766", "--no-browser"])
     assert args.port == 8766 and args.no_browser is True
+    assert parser.parse_args(["web"]).no_browser is True
+    assert parser.parse_args(["web", "--open-browser"]).no_browser is False

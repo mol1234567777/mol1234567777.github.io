@@ -85,7 +85,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_args(p)
     p.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1，仅本机访问）")
     p.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
-    p.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    browser = p.add_mutually_exclusive_group()
+    browser.add_argument("--no-browser", dest="no_browser", action="store_true", help="不自动打开浏览器（默认）")
+    browser.add_argument("--open-browser", dest="no_browser", action="store_false", help="显式请求启动后打开浏览器")
+    p.set_defaults(no_browser=True)
 
     p = sub.add_parser("build-html", help="从 SQLite 生成可直接双击打开的单文件 HTML（无需启动网站）")
     _add_common_args(p)

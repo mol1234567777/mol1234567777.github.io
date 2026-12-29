@@ -38,6 +38,7 @@ def _make_db(tmp_path):
     conn = sqlite3.connect(str(settings.db_path))
     conn.executescript(
         """
+        CREATE TABLE trading_calendar (trade_date TEXT PRIMARY KEY);
         CREATE TABLE stock_basic (
             stock_code TEXT PRIMARY KEY, name TEXT, board TEXT, list_date TEXT,
             is_st INTEGER DEFAULT 0, is_delisting INTEGER DEFAULT 0, industry TEXT, float_shares REAL
@@ -70,6 +71,8 @@ def _make_db(tmp_path):
         );
         """
     )
+
+    conn.executemany("INSERT INTO trading_calendar VALUES (?)", [(d,) for d in dates])
 
     def add_stock(code, name, board, series, *, is_st=0, float_shares=500_000_000.0,
                   sector=("C39", "C39 计算机、通信和其他电子设备制造业")):

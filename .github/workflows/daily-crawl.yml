@@ -2,9 +2,12 @@ name: Daily A-Share Crawl & Pages
 
 on:
   schedule:
-    # 上海时间 16:00 / 17:35（UTC 08:00 / 09:35），周一到周五；第二个时间作备份重试
+    # 上海时间：16:00 主计划；16:13、17:35、19:17 错峰备用。
+    # GitHub schedule 是尽力触发，不保证准点；已完成的日任务会自动跳过。
     - cron: "0 8 * * 1-5"
+    - cron: "13 8 * * 1-5"
     - cron: "35 9 * * 1-5"
+    - cron: "17 11 * * 1-5"
   workflow_dispatch:
     inputs:
       ignore_state:
@@ -59,19 +62,22 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
+        id: deps
+        continue-on-error: true
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Restore rolling data state from Actions cache
         id: cache
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
             data/database.db
             data/hot_behavior_model.db
             data/hot_money/hot_money.db
-          key: astock-state-v1-${{ github.run_id }}
+          key: astock-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             astock-state-v1-
 
@@ -88,8 +94,16 @@ jobs:
           fi
           echo "restored=$restored" >> "$GITHUB_OUTPUT"
 
+      - name: Record run time and prepare staging
+        id: run_time
+        run: |
+          echo "as_of=$(date --iso-8601=seconds)" >> "$GITHUB_OUTPUT"
+          mkdir -p site
+
       - name: Bootstrap first run - core daily collect
-        if: steps.state.outputs.restored != '1'
+        id: bootstrap
+        if: steps.deps.outcome == 'success' && steps.state.outputs.restored != '1'
+        continue-on-error: true
         timeout-minutes: 120
         run: |
           set -e
@@ -97,14 +111,14 @@ jobs:
           python main.py daily --no-wait --no-html --retries 3 --retry-delay-seconds 60
 
       - name: Bootstrap first run - sector map (optional)
-        if: steps.state.outputs.restored != '1'
+        if: steps.state.outputs.restored != '1' && steps.bootstrap.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 30
         run: |
           python main.py hot-behavior --stage sectors --force || true
 
       - name: Bootstrap first run - historical model backfill (optional)
-        if: steps.state.outputs.restored != '1'
+        if: steps.state.outputs.restored != '1' && steps.bootstrap.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 60
         run: |
@@ -112,14 +126,16 @@ jobs:
           python main.py hot-behavior --stage first-board --backfill --lookback-days 125 || true
 
       - name: Bootstrap first run - long-term hot-money review data (optional)
-        if: steps.state.outputs.restored != '1'
+        if: steps.state.outputs.restored != '1' && steps.bootstrap.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 60
         run: |
           python main.py hot-money --stage all --workers 8 || true
 
       - name: Daily incremental crawl
-        if: steps.state.outputs.restored == '1'
+        id: daily
+        if: steps.deps.outcome == 'success' && steps.state.outputs.restored == '1'
+        continue-on-error: true
         timeout-minutes: 120
         run: |
           set -e
@@ -127,17 +143,20 @@ jobs:
           python main.py daily --no-wait --no-html --retries 3 --retry-delay-seconds 120
 
       - name: Build standalone HTML
+        id: root_build
+        if: steps.deps.outcome == 'success'
+        continue-on-error: true
         timeout-minutes: 30
         run: |
           set -e
           python main.py build-html
           test -s "A股异常涨停分析系统.html"
-          rm -rf site && mkdir -p site
+          mkdir -p site
           cp "A股异常涨停分析系统.html" site/index.html
           ls -lh site/index.html
 
       - name: Restore independent market flow history
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         continue-on-error: true
         with:
           path: cycle-market-cache.json
@@ -146,20 +165,39 @@ jobs:
             cycle-market-v1-
 
       - name: Build independent cycle dashboard
+        id: cycle_build
+        continue-on-error: true
         env:
           CYCLE_MARKET_CACHE: cycle-market-cache.json
         timeout-minutes: 12
         run: timeout 540 node cycle/build.cjs site/cycle || node cycle/build.cjs site/cycle --seed
 
+      - name: Validate and reconcile both Pages snapshots
+        id: freshness
+        env:
+          SNAPSHOT_AS_OF: ${{ steps.run_time.outputs.as_of }}
+        timeout-minutes: 5
+        run: |
+          python -m services.pages_guard --site site --database data/database.db --as-of "$SNAPSHOT_AS_OF"
+
+      - name: Save independent market flow history
+        if: steps.cycle_build.outcome == 'success' && steps.freshness.outputs.flow_fresh == 'true' && steps.freshness.outputs.cycle_source == 'candidate'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cycle-market-cache.json
+          key: cycle-market-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Save rolling data state to Actions cache
-        if: success()
+        if: steps.freshness.outputs.root_fresh == 'true' && steps.freshness.outputs.root_source == 'candidate' && (steps.daily.outcome == 'success' || steps.bootstrap.outcome == 'success')
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
             data/database.db
             data/hot_behavior_model.db
             data/hot_money/hot_money.db
-          key: astock-state-v1-${{ github.run_id }}
+          key: astock-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Ensure GitHub Pages enabled
         continue-on-error: true
@@ -187,3 +225,34 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
+
+      - name: Verify actual served snapshot dates
+        timeout-minutes: 5
+        env:
+          ROOT_DATE: ${{ steps.freshness.outputs.root_date }}
+          CYCLE_DATE: ${{ steps.freshness.outputs.cycle_date }}
+          FLOW_DATE: ${{ steps.freshness.outputs.flow_date }}
+        run: |
+          python -c 'import os; from services.pages_guard import verify_published; verify_published(os.environ["ROOT_DATE"], os.environ["CYCLE_DATE"], os.environ["FLOW_DATE"])'
+
+      # Deploy whichever site advanced; preserve the last verified page for the
+      # other. Mark the run failed if either embedded date is stale or unknown.
+      - name: Report freshness after deployment
+        env:
+          ALL_FRESH: ${{ steps.freshness.outputs.all_fresh }}
+          EXPECTED_DATE: ${{ steps.freshness.outputs.expected_date }}
+          ROOT_DATE: ${{ steps.freshness.outputs.root_date }}
+          CYCLE_DATE: ${{ steps.freshness.outputs.cycle_date }}
+          FLOW_DATE: ${{ steps.freshness.outputs.flow_date }}
+          DAILY_OUTCOME: ${{ steps.daily.outcome }}
+          BOOTSTRAP_OUTCOME: ${{ steps.bootstrap.outcome }}
+        run: |
+          echo "Expected=$EXPECTED_DATE root=$ROOT_DATE cycle=$CYCLE_DATE flow=$FLOW_DATE"
+          if [ "$ALL_FRESH" != "true" ]; then
+            echo "::error::Published latest safe snapshots, but at least one site is stale or target date is unknown"
+            exit 1
+          fi
+          if [ "$DAILY_OUTCOME" != "success" ] && [ "$BOOTSTRAP_OUTCOME" != "success" ]; then
+            echo "::error::Daily data collection did not complete successfully"
+            exit 1
+          fi

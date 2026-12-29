@@ -2521,55 +2521,63 @@ def _group_stats(signals: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _attach_forward_metrics(signals_by_date: dict[str, list[dict[str, Any]]], main_db: Path) -> None:
+    """按交易所交易日历计算前瞻指标；缺失报价不顺延、不补值。"""
     codes = {s["code"] for lst in signals_by_date.values() for s in lst}
+    for signals in signals_by_date.values():
+        for s in signals:
+            s.update(f1=None, f5=None, f10=None, mfe10=None, mae10=None, next_tradable=None)
     if not codes or not main_db.exists():
         return
-    series: dict[str, tuple[list[str], list[float], list[float], list[float], list[float]]] = {}
     try:
         conn = sqlite3.connect(str(main_db), timeout=30.0)
         try:
+            dates = [r[0] for r in conn.execute(
+                "SELECT trade_date FROM trading_calendar ORDER BY trade_date")]
             rows = conn.execute(
-                "SELECT stock_code, trade_date, open, high, low, close FROM stock_daily_adjusted "
+                "SELECT stock_code, trade_date, high, low, close FROM stock_daily_adjusted "
                 "WHERE close IS NOT NULL ORDER BY stock_code, trade_date").fetchall()
         finally:
             conn.close()
-    except Exception:  # noqa: BLE001
+    except sqlite3.Error:
+        # 没有可靠日历或行情时保留未知值，而非用个股报价行数替代交易日。
         return
-    tmp: dict[str, list[tuple[str, float, float, float, float]]] = defaultdict(list)
-    for code, d, o, h, l, c in rows:
+    positions = {d: i for i, d in enumerate(dates)}
+    series: dict[str, dict[str, tuple[float | None, float | None, float | None]]] = defaultdict(dict)
+    for code, d, h, l, c in rows:
         if code in codes:
-            tmp[code].append((d, float(o or c), float(h or c), float(l or c), float(c)))
-    for code, vals in tmp.items():
-        series[code] = ([v[0] for v in vals], [v[1] for v in vals], [v[2] for v in vals],
-                        [v[3] for v in vals], [v[4] for v in vals])
+            series[code][d] = (safe_float(h), safe_float(l), safe_float(c))
+
+    def price_ok(value: float | None) -> bool:
+        return value is not None and value > 0
+
     for date, signals in signals_by_date.items():
+        idx = positions.get(date)
+        if idx is None:
+            continue
         for s in signals:
-            item = series.get(s["code"])
-            if not item:
-                s.update(f1=None, f5=None, f10=None, mfe10=None, mae10=None, next_tradable=None)
+            item = series.get(s["code"], {})
+            base = item.get(date, (None, None, None))[2]
+            if not price_ok(base):
                 continue
-            dts, opens, highs, lows, closes = item
-            idx = bisect.bisect_left(dts, date)
-            if idx >= len(dts) or dts[idx] != date or not closes[idx]:
-                s.update(f1=None, f5=None, f10=None, mfe10=None, mae10=None, next_tradable=None)
-                continue
-            base = closes[idx]
+            # 每个收益率使用确切的第 N 个市场交易日，即使前面有缺口。
             for n in (1, 5, 10):
-                j = idx + n
-                s[f"f{n}"] = round((closes[j] / base - 1) * 100, 2) if j < len(closes) and closes[j] else None
-            j_end = min(len(closes), idx + 11)
-            if j_end > idx + 1:
-                s["mfe10"] = round((max(highs[idx + 1:j_end]) / base - 1) * 100, 2)
-                s["mae10"] = round((min(lows[idx + 1:j_end]) / base - 1) * 100, 2)
-            else:
-                s["mfe10"] = None
-                s["mae10"] = None
-            # 次日一字涨停：次日最高=最低且涨幅接近涨停，视为不可成交
-            if idx + 1 < len(closes):
-                one_word = (highs[idx + 1] == lows[idx + 1] and (closes[idx + 1] / base - 1) * 100 >= 9.5)
-                s["next_tradable"] = not one_word
-            else:
-                s["next_tradable"] = None
+                if idx + n < len(dates):
+                    close = item.get(dates[idx + n], (None, None, None))[2]
+                    if price_ok(close):
+                        s[f"f{n}"] = round((close / base - 1) * 100, 2)
+            # 十日最大涨跌幅必须有完整的十日窗口及可信高低价。
+            if idx + 10 < len(dates):
+                window = [item.get(d, (None, None, None)) for d in dates[idx + 1:idx + 11]]
+                if all(price_ok(h) and price_ok(l) and price_ok(c) and h >= l
+                       for h, l, c in window):
+                    s["mfe10"] = round((max(h for h, _, _ in window) / base - 1) * 100, 2)
+                    s["mae10"] = round((min(l for _, l, _ in window) / base - 1) * 100, 2)
+            # 保留旧一字涨停口径，但只检查确切次日的完整报价。
+            if idx + 1 < len(dates):
+                high, low, close = item.get(dates[idx + 1], (None, None, None))
+                if price_ok(high) and price_ok(low) and price_ok(close) and high >= low:
+                    one_word = high == low and (close / base - 1) * 100 >= 9.5
+                    s["next_tradable"] = not one_word
 
 
 def _empty_hot_behavior_payload() -> dict[str, Any]:

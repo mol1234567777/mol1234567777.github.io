@@ -13,7 +13,7 @@ from services.hot_behavior import (
     _signal_label, _score_volume_launch, _score_volume_risk,
     connect_hot_behavior, export_bottom_csv, export_hot_behavior_csv,
     load_bottom_payload, load_hot_behavior_payload,
-    _score_bottom_stock, refresh_seat_profiles, run_hot_behavior_for_date,
+    _attach_forward_metrics, _score_bottom_stock, refresh_seat_profiles, run_hot_behavior_for_date,
 )
 
 
@@ -40,6 +40,7 @@ def _make_db(tmp_path):
     conn = sqlite3.connect(str(settings.db_path))
     conn.executescript(
         """
+        CREATE TABLE trading_calendar (trade_date TEXT PRIMARY KEY);
         CREATE TABLE stock_basic (
             stock_code TEXT PRIMARY KEY, name TEXT, board TEXT, list_date TEXT,
             is_st INTEGER DEFAULT 0, is_delisting INTEGER DEFAULT 0, industry TEXT
@@ -67,6 +68,8 @@ def _make_db(tmp_path):
         );
         """
     )
+
+    conn.executemany("INSERT INTO trading_calendar VALUES (?)", [(d,) for d in dates])
 
     def add_stock(code, name, board, series, is_st=0, sector=("C39", "C39 计算机、通信和其他电子设备制造业")):
         conn.execute("INSERT INTO stock_basic VALUES (?,?,?,?,?,?,?)",
@@ -481,3 +484,58 @@ def test_bottom_consolidation_payload_and_csv(tmp_path):
     empty = load_bottom_payload(make_settings(tmp_path / "empty_bottom"))
     assert empty["empty"] is True and empty["dates"] == []
     assert len(empty["meta"]["factors"]) == 17 and empty["meta"]["dimensions"]
+
+
+def test_forward_metrics_respect_calendar_and_missing_quotes(tmp_path):
+    db = tmp_path / "forward.db"
+    dates = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10",
+             "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16",
+             "2026-12-17", "2026-12-18", "2026-12-21"]
+    with sqlite3.connect(db) as conn:
+        conn.executescript("""
+            CREATE TABLE trading_calendar (trade_date TEXT PRIMARY KEY);
+            CREATE TABLE stock_daily_adjusted (
+                stock_code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL,
+                PRIMARY KEY (stock_code, trade_date)
+            );
+        """)
+        conn.executemany("INSERT INTO trading_calendar VALUES (?)", [(d,) for d in dates])
+        for code in ("gap", "full", "short", "oneword", "partial_bar"):
+            for i, d in enumerate(dates):
+                if (code == "gap" and i == 1) or (code == "short" and i > 3):
+                    continue
+                close = 10 + i
+                high, low = close + 0.5, close - 0.5
+                if code == "oneword" and i == 1:
+                    high = low = close
+                if code == "partial_bar" and i == 1:
+                    high = None
+                conn.execute("INSERT INTO stock_daily_adjusted VALUES (?, ?, ?, ?, ?, ?)",
+                             (code, d, close, high, low, close))
+    signals = [{"code": code} for code in ("gap", "full", "short", "oneword", "partial_bar")]
+    _attach_forward_metrics({dates[0]: signals}, db)
+    gap, full, short, oneword, partial_bar = signals
+    assert gap["f1"] is None and gap["next_tradable"] is None
+    assert gap["f5"] == 50 and gap["f10"] == 100
+    assert gap["mfe10"] is None and gap["mae10"] is None
+    assert full["f1"] == 10 and full["f5"] == 50 and full["f10"] == 100
+    assert full["next_tradable"] is True
+    assert full["mfe10"] == 105 and full["mae10"] == 5
+    assert short["f1"] == 10 and short["f5"] is None and short["f10"] is None
+    assert short["mfe10"] is None and short["mae10"] is None
+    assert oneword["next_tradable"] is False
+    assert partial_bar["f1"] == 10 and partial_bar["next_tradable"] is None
+    assert partial_bar["mfe10"] is None and partial_bar["mae10"] is None
+
+
+def test_forward_metrics_without_calendar_are_unknown(tmp_path):
+    db = tmp_path / "unknown.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE stock_daily_adjusted (stock_code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL)")
+        conn.executemany("INSERT INTO stock_daily_adjusted VALUES (?, ?, ?, ?, ?, ?)",
+                         [("a", "2026-12-07", 10, 11, 9, 10),
+                          ("a", "2026-12-08", 12, 13, 11, 12)])
+    signals = [{"code": "a", "f1": 123}]
+    _attach_forward_metrics({"2026-12-07": signals}, db)
+    assert all(signals[0][k] is None for k in
+               ("f1", "f5", "f10", "mfe10", "mae10", "next_tradable"))

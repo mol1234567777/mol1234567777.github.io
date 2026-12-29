@@ -1,0 +1,13 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs=require('node:fs')
+const read=n=>fs.readFileSync(require('node:path').join(__dirname,'..',n),'utf8')
+test('public viewer has no browser-side provider collection call',()=>{
+ const page=read('index.html'), app=read('app.js'), flow=read('market.js')
+ assert.ok(!page.includes('src="refresh.js"'))
+ assert.ok(!/Updates\.(pull|save|load)\s*\(/.test(app))
+ assert.ok(!/MarketFeed\.update\s*\(/.test(flow))
+ assert.ok(!/setInterval\s*\(|addEventListener\(['"]online/.test(app))
+ assert.ok(app.includes('location.replace(url.toString())'))
+ assert.ok(flow.includes('refreshPublished()'))
+})
