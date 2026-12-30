@@ -138,7 +138,7 @@ def _format_duration(seconds: float) -> str:
 def _new_record() -> dict[str, Any]:
     return {"raw_ok": False, "raw_error": None, "raw_error_type": None, "raw_provider": None,
             "adj_ok": False, "adj_error": None, "adj_error_type": None, "adj_provider": None,
-            "has_target_bar": False}
+            "has_target_bar": False, "has_target_adjusted": False, "target_suspended": False}
 
 
 def run_collection(
@@ -307,6 +307,15 @@ def run_collection(
                 if not adjusted_rows:
                     adj_err = "empty_window: 窗口内无有效前复权行情"
             status_rows = prepare_trade_status(bundle, code, ws, we) if raw_rows else []
+            target_raw = any(r["trade_date"] == target_date for r in raw_rows)
+            target_adj = any(r["trade_date"] == target_date for r in adjusted_rows)
+            target_suspended = any(r["trade_date"] == target_date and r.get("is_trading") == 0
+                                   for r in status_rows) and not target_raw
+            # A backup that is also stale must not replace already usable history.
+            if allow_raw and rec["raw_ok"] and not (target_raw or target_suspended):
+                allow_raw, raw_rows, status_rows = False, [], []
+            if allow_adj and rec["adj_ok"] and not target_adj:
+                allow_adj, adjusted_rows = False, []
             st_map = dict(known_st_by_code.get(code) or {})
             # 采集目标仅包含当前非 ST 主板股票；历史状态表缺失时以显式传入的股票池快照补齐规则判定，
             # 不将快照写入 stock_status_history 冒充历史事实。
@@ -365,8 +374,11 @@ def run_collection(
                     stats["limit_rows"] += len(limit_rows)
                     raw_sources[str(prov)] += len(raw_rows)
                     limit_sources[SOURCE_LIMIT] += len(limit_rows)
-                    if any(r["trade_date"] == target_date for r in raw_rows):
+                    if target_raw:
                         rec["has_target_bar"] = True
+                        rec["target_suspended"] = False
+                    elif target_suspended:
+                        rec["target_suspended"] = True
                 else:
                     rec.update(raw_ok=False, raw_error=raw_err or "empty_window: 观察窗口内无有效不复权行情",
                                raw_error_type=bundle.get("raw_error_type") or "EmptyData", raw_provider=prov)
@@ -376,6 +388,8 @@ def run_collection(
                                adj_provider=bundle.get("adjusted_provider") or prov)
                     stats["adjusted_rows"] += len(adjusted_rows)
                     adjusted_sources[str(rec["adj_provider"])] += len(adjusted_rows)
+                    if target_adj:
+                        rec["has_target_adjusted"] = True
                 else:
                     rec.update(adj_ok=False, adj_error=adj_err or "empty_window: 观察窗口内无有效前复权行情",
                                adj_error_type=bundle.get("adjusted_error_type") or "EmptyData",
@@ -433,8 +447,14 @@ def run_collection(
         conn.commit()
 
         # ---------- 3. 备用数据源补齐 ----------
+        def missing_parts(rec: Mapping[str, Any]) -> tuple[bool, bool]:
+            # History alone is not proof that the requested session was fetched.
+            # A known suspension needs no fictitious target-day price.
+            return (not rec["raw_ok"] or (not rec["has_target_bar"] and not rec["target_suspended"]),
+                    not rec["adj_ok"] or (not rec["has_target_adjusted"] and not rec["target_suspended"]))
+
         def need_codes() -> list[str]:
-            return [c for c in target_codes if not records[c]["raw_ok"] or not records[c]["adj_ok"]]
+            return [c for c in target_codes if any(missing_parts(records[c]))]
 
         for fb in fallback_order:
             pending = need_codes()
@@ -459,7 +479,7 @@ def run_collection(
                 if not code or code not in records:
                     continue
                 rec = records[code]
-                allow_raw, allow_adj = not rec["raw_ok"], not rec["adj_ok"]
+                allow_raw, allow_adj = missing_parts(rec)
                 if allow_raw or allow_adj:
                     apply_bundle(code, bundle, allow_raw, allow_adj)
                     ok = (not allow_raw or rec["raw_ok"]) and (not allow_adj or rec["adj_ok"])
@@ -489,6 +509,17 @@ def run_collection(
                                  "provider": rec.get("adj_provider") or rec.get("raw_provider") or primary,
                                  "error_type": rec.get("adj_error_type") or "Unknown",
                                  "error_message": (rec.get("adj_error") or "未知错误")[:2000], "created_at": fail_ts})
+            elif any(missing_parts(rec)):
+                missing = []
+                if not rec["has_target_bar"]:
+                    missing.append("不复权")
+                if not rec["has_target_adjusted"]:
+                    missing.append("前复权")
+                failures.append({"run_id": run_id, "stock_code": code, "stage": "target_date",
+                                 "provider": rec.get("raw_provider") or primary,
+                                 "error_type": "TargetDateMissing",
+                                 "error_message": "目标交易日缺少" + "、".join(missing) + "行情，已尝试备用数据源",
+                                 "created_at": fail_ts})
         add_failures(conn, failures)
         raw_ok_count = sum(1 for r in records.values() if r["raw_ok"])
         adj_only_failed = sum(1 for r in records.values() if r["raw_ok"] and not r["adj_ok"])

@@ -3,6 +3,8 @@
 主数据源熔断切换、增量状态刷新与数据快照读取一致性。"""
 from __future__ import annotations
 
+import pytest
+
 from config import make_settings
 from database.db import get_connection
 from database.status_history import refresh_stock_status_history
@@ -107,7 +109,8 @@ def test_status_history_incremental_skips_unchanged_and_refreshes_changed(tmp_pa
         conn.close()
 
 
-def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch):
+@pytest.mark.parametrize("history_only", [False, True])
+def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch, history_only):
     """主数据源连续失败 8 只即熔断，不再把全部股票跑完；备用 THS 完成剩余股票并成功。"""
     import services.pipeline as PL
     from collectors.providers import new_bundle
@@ -135,8 +138,11 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch)
         return {"ok": True, "total": len(codes)}
 
     def fake_window(conn, trade_date, lookback_days, buffer_days):
-        return {"window_start": trade_date, "window_end": trade_date, "fetch_start": trade_date,
-                "window_dates": [trade_date], "fetch_start_buffer": trade_date}
+        prior = "2026-12-11"
+        return {"window_start": prior if history_only else trade_date, "window_end": trade_date,
+                "fetch_start": prior if history_only else trade_date,
+                "window_dates": [prior, trade_date] if history_only else [trade_date],
+                "fetch_start_buffer": prior if history_only else trade_date}
 
     probes = []
 
@@ -146,7 +152,7 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch)
                 "elapsed_seconds": 0.01, "checked_at": now_iso()}
 
     def fake_fetch_bundles(keys, start, end, provider, settings, chunk_size=8):
-        if provider == "eastmoney":
+        if provider == "eastmoney" and not history_only:
             for code in keys:
                 b = new_bundle("eastmoney", code)
                 b.update(raw_error="eastmoney 被限流", raw_error_type="ProviderRateLimitError",
@@ -155,18 +161,19 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch)
                 yield b
         else:
             for code in keys:
-                row = {"trade_date": target, "open": 5.0, "high": 5.5, "low": 4.9, "close": 5.5,
+                day = "2026-12-11" if history_only and provider == "eastmoney" else target
+                row = {"trade_date": day, "open": 5.0, "high": 5.5, "low": 4.9, "close": 5.5,
                        "prev_close": 5.0, "prev_close_source": "ths_realtime_official",
                        "volume_shares": 1000.0, "amount_yuan": 5500.0, "amplitude_pct": 12.0,
                        "pct_change_pct": 10.0, "change_amount": 0.5, "turnover_rate_pct": 2.0,
                        "source": "ths:10jqka"}
-                adj = {"trade_date": target, "open": 5.0, "high": 5.5, "low": 4.9, "close": 5.5,
+                adj = {"trade_date": day, "open": 5.0, "high": 5.5, "low": 4.9, "close": 5.5,
                        "qfq_factor": 1.0, "volume_shares": 1000.0, "amount_yuan": 5500.0,
                        "turnover_rate_pct": 2.0, "source": "ths:10jqka"}
                 b = new_bundle("ths", code)
                 b.update(raw_provider="ths:10jqka", adjusted_provider="ths:10jqka",
                          raw=[dict(row)], adjusted=[dict(adj)],
-                         status=[{"trade_date": target, "is_trading": 1, "is_st": None, "source": "ths:10jqka"}],
+                         status=[{"trade_date": day, "is_trading": 1, "is_st": None, "source": "ths:10jqka"}],
                          stock_code=code)
                 yield b
 
@@ -197,7 +204,11 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch)
     assert res["status"] == "success" and res["raw_ok"] == len(codes)
     assert probes[:2] == ["eastmoney", "ths"]
     notes = " ".join(captured.get("notes") or [])
-    assert "熔断" in notes and "eastmoney" in notes
+    if not history_only:
+        assert "熔断" in notes and "eastmoney" in notes
+    else:
+        assert res["quality"]["target_date_coverage"] == 1.0
+        assert res["raw_ok"] == len(codes)
     conn = get_connection(settings.db_path)
     try:
         run = conn.execute("SELECT provider_raw, succeeded_stocks FROM collection_runs ORDER BY started_at DESC LIMIT 1").fetchone()
