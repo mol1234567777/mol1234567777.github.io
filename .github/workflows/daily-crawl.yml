@@ -18,6 +18,8 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/daily-crawl.yml"
+      # External freshness watchdog: a dated request is pushed only if both sites need recovery.
+      - ".github/data-refresh-request.json"
       - "main.py"
       - "config.py"
       - "utils.py"
