@@ -93,7 +93,11 @@ def resolve_target_trade_date(
         return fb, f"指定日期 {req} 非交易日，回退至最近交易日 {fb}"
 
     current = now or now_shanghai()
+    if current.tzinfo is not None:
+        current = current.astimezone(SHANGHAI_TZ)
     today = current.date().isoformat()
+    if today > cal_max:
+        raise ValueError(f"今日 {today} 超出本地交易日历范围（截至 {cal_max}），请先更新交易日历")
     today_is_trade = bool(get_trade_dates(conn, today, today))
     if today_is_trade and current.time() >= cutoff:
         return today, f"今日 {today} 为交易日且已过数据就绪时间 {cutoff.strftime('%H:%M')}，采集当日数据"
@@ -108,7 +112,7 @@ def resolve_target_trade_date(
     fb = latest_trade_date_on_or_before(conn, today)
     if not fb:
         raise ValueError("无法确定最近交易日")
-    return fb, f"今日 {today} 非交易日（或超出日历范围），使用最近交易日 {fb}"
+    return fb, f"今日 {today} 非交易日，使用最近交易日 {fb}"
 
 
 def build_trading_window(

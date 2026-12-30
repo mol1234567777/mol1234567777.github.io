@@ -18,7 +18,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/daily-crawl.yml"
-      # External freshness watchdog: a dated request is pushed only if both sites need recovery.
+      # External freshness watchdog: a dated request is pushed only if a published snapshot needs recovery.
       - ".github/data-refresh-request.json"
       - "main.py"
       - "config.py"
@@ -31,6 +31,9 @@ on:
       - "web/**"
       - "cycle/**"
       - "requirements.txt"
+      - "requirements-dev.txt"
+      - "tests/**"
+      - "scheduler/**"
 
 permissions:
   contents: read
@@ -69,6 +72,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Regression checks before push-triggered collection
+        if: github.event_name == 'push' && steps.deps.outcome == 'success'
+        timeout-minutes: 10
+        run: |
+          set -e
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
+          node --test cycle/tests/*.test.cjs
+          node cycle/build.cjs /tmp/cycle-regression --seed
 
       - name: Restore rolling data state from Actions cache
         id: cache

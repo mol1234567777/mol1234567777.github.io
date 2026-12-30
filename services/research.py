@@ -22,7 +22,7 @@ from config import (
     APP_NAME, APP_VERSION, HARD_CONDITION_KEYS, LIMITATIONS, PHASE_NAME, SCREEN_DEFAULT, SCREEN_LIMITS,
     SEVERITY_LABELS, SOURCE_THS_POOL, STATUS_LABELS, WEB_CONDITION_ORDER, _SEVERITY_RANK,
 )
-from utils import safe_float
+from utils import logger, safe_float
 from database.repository import source_counts, table_count
 from services.quality import CHECK_SPECS
 from strategies.screening import (
@@ -49,7 +49,7 @@ _EPS = 1e-9
 class ResearchData:
     """把最新完整采集结果加载进内存，为网站 API 提供筛选、复盘、详情与质量数据。"""
 
-    def __init__(self, settings: Any):
+    def __init__(self, settings: Any, trade_date: str | None = None):
         self.settings = settings
         self.lock = threading.RLock()
         self._cache: dict[Any, Any] = {}
@@ -57,18 +57,24 @@ class ResearchData:
         conn = sqlite3.connect(str(settings.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
-            self._load(conn)
+            self._load(conn, trade_date)
         finally:
             conn.close()
 
     # ------------------------------------------------------------------ load
-    def _load(self, conn: sqlite3.Connection) -> None:
+    def _load(self, conn: sqlite3.Connection, trade_date: str | None = None) -> None:
+        date_clause = " AND trade_date = ?" if trade_date else ""
+        args = (trade_date,) if trade_date else ()
         run = conn.execute(
             "SELECT * FROM collection_runs WHERE is_full_run = 1 AND status = 'success' "
-            "ORDER BY started_at DESC LIMIT 1"
+            "AND data_ready = 1 AND target_date_coverage >= ? " + date_clause +
+            " ORDER BY trade_date DESC, started_at DESC, run_id DESC LIMIT 1",
+            (float(getattr(self.settings, "min_target_date_coverage", 0.95)), *args)
         ).fetchone()
         if run is None:
-            run = conn.execute("SELECT * FROM collection_runs ORDER BY started_at DESC LIMIT 1").fetchone()
+            if trade_date:
+                raise RuntimeError(f"{trade_date} 没有达到完整性门禁的正式采集记录")
+            run = conn.execute("SELECT * FROM collection_runs ORDER BY started_at DESC, run_id DESC LIMIT 1").fetchone()
         if run is None:
             raise RuntimeError("数据库中没有采集记录，请先运行：python main.py collect")
         self.run = dict(run)
@@ -805,7 +811,14 @@ class ResearchData:
     def _csv_text(writer_fn: Any) -> str:
         buf = io.StringIO()
         writer = csv.writer(buf, lineterminator="\n")
-        writer_fn(writer)
+        class SafeWriter:
+            def writerow(self, row):
+                return writer.writerow([
+                    "'" + value if isinstance(value, str) and
+                    (value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")))
+                    else value for value in row
+                ])
+        writer_fn(SafeWriter())
         return "﻿" + buf.getvalue()
 
     def export_pool_csv(self, trade_date: str, params: Mapping[str, Any], scope: str = "all") -> str:

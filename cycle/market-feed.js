@@ -13,7 +13,7 @@ const MarketFeed=(()=>{
  }
  async function quote(code){
   const q=await get('https://push2.eastmoney.com/api/qt/stock/get?secid='+code+'&fields=f47,f48,f57,f58,f86,f137,f152,f170,f140,f143')
-  if(!q||q.f57!==code.split('.')[1]||!(q.f48>0)||!Number.isFinite(q.f137)||!Number.isFinite(q.f86))throw Error('quote')
+  if(!q||q.f57!==code.split('.')[1]||!Number.isFinite(q.f48)||!(q.f48>0)||!Number.isFinite(q.f47)||!(q.f47>0)||!Number.isFinite(q.f137)||!Number.isFinite(q.f86))throw Error('quote')
   const time=cn(q.f86*1000)
   if(time.slice(11,16)<'15:00'||time>cn(Date.now()+60000))throw Error('not closed')
   if(!Number.isFinite(q.f140)||!Number.isFinite(q.f143)||Math.abs(q.f137-q.f140-q.f143)>Math.max(2000,q.f48*.00001))throw Error('flow split')
@@ -22,9 +22,15 @@ const MarketFeed=(()=>{
  function merge(...sets){
   const all=new Map()
   for(const set of sets)for(const r of set||[]){
-   if(!/^\d{4}-\d\d-\d\d$/.test(r.day)||!Number.isFinite(r.vol)||r.vol<=0)continue
-   const last=all.get(r.day)
-   all.set(r.day,{...last,...r,boards:{...last?.boards,...r.boards}})
+   if(!r||!/^\d{4}-\d\d-\d\d$/.test(r.day)||!Number.isFinite(r.vol)||r.vol<=0)continue
+   const last=all.get(r.day)||{day:r.day,boards:{}}
+   last.vol=r.vol
+   if(Number.isFinite(r.amount)&&r.amount>0&&Number.isFinite(r.net)){
+    last.amount=r.amount;last.net=r.net
+   }
+   for(const [id,b] of Object.entries(r.boards||{}))
+    if(b&&typeof b.name==='string'&&b.name.trim()&&Number.isFinite(b.net)&&Number.isFinite(b.amount)&&b.amount>0)last.boards[id]=b
+   all.set(r.day,last)
   }
   return [...all.values()].sort((a,b)=>a.day.localeCompare(b.day)).slice(-260)
  }
@@ -43,12 +49,16 @@ const MarketFeed=(()=>{
    while(queue.length){
     const k=queue.shift()
     const v=await quote('90.BK'+k).catch(()=>null)
-    if(v?.day===last.day)last.boards[v.id]={name:v.name,net:v.net,amount:v.amount}
+    if(v?.day===last.day&&typeof v.name==='string'&&v.name.trim())last.boards[v.id]={name:v.name,net:v.net,amount:v.amount}
    }
   }
   await Promise.all(Array.from({length:4},worker))
   return out
  }
- return {update,merge,boards}
+ function isComplete(r){
+  return !!r&&Number.isFinite(r.vol)&&r.vol>0&&Number.isFinite(r.amount)&&r.amount>0&&Number.isFinite(r.net)&&
+   boards.filter(k=>{const b=r.boards?.['BK'+k];return !!b&&typeof b.name==='string'&&!!b.name.trim()&&Number.isFinite(b.net)&&Number.isFinite(b.amount)&&b.amount>0}).length>=Math.ceil(boards.length*.95)
+ }
+ return {update,merge,boards,isComplete}
 })()
 if(typeof module!=='undefined')module.exports=MarketFeed

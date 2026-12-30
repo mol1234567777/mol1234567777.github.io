@@ -606,8 +606,10 @@ def run_daily_workflow(
                 coverage = safe_float(coverage_raw)
                 full_run = bool(run_row.get("is_full_run")) if run_row else (status == "success")
                 threshold = settings.min_target_date_coverage
+                reported_dates = [d for d in (result.get("trade_date"), run_row.get("trade_date")) if d]
+                same_day = bool(reported_dates) and all(d == target_date for d in reported_dates)
                 qualified_ok = (
-                    status in ("success", "skipped") and data_ready and full_run
+                    status in ("success", "skipped") and data_ready and full_run and same_day
                     and coverage is not None and coverage >= threshold
                 )
                 if qualified_ok:
@@ -618,6 +620,8 @@ def run_daily_workflow(
                     reason = ""
                 else:
                     reason = str(result.get("error") or result.get("message") or "").strip()
+                    if not same_day and status in ("success", "skipped"):
+                        reason = f"采集日期不符：目标 {target_date}，结果 {reported_dates or '未知'}"
                     if not reason:
                         if status == "skipped":
                             reason = f"已有运行不满足正式条件：data_ready={data_ready}, coverage={coverage}"
@@ -761,7 +765,7 @@ def run_daily_workflow(
         try:
             from services.research import ResearchData
             from database.preferences import effective_screen_defaults
-            rd = ResearchData(settings)
+            rd = ResearchData(settings, trade_date=target_date)
             if rd.trade_date != target_date:
                 raise RuntimeError(f"正式筛选门禁：最新成功运行交易日 {rd.trade_date} 与目标交易日 {target_date} 不一致")
             params, params_source = effective_screen_defaults(conn)

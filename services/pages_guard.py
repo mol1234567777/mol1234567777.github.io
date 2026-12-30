@@ -5,6 +5,7 @@ import argparse
 import base64
 import gzip
 import json
+import math
 import os
 import re
 import sqlite3
@@ -18,6 +19,13 @@ from zoneinfo import ZoneInfo
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ROOT_URL = "https://mol1234567777.github.io/"
 MAX_BYTES = 80 * 1024 * 1024
+# Must match cycle/market-feed.js. A volume-only date is not a complete
+# money-flow snapshot. Require the aggregate and at least 95% of sampled boards.
+FLOW_BOARDS = frozenset("BK" + n for n in (
+    "0437 0428 0475 0473 0474 0420 0421 0422 0424 0436 0447 0448 0450 0451 "
+    "0456 0459 0464 0465 0471 0478 0481 0486 0538 0727 0737 0739 1031 1033 "
+    "1034 1036 1037 1038 1045").split())
+MIN_FLOW_BOARDS = math.ceil(len(FLOW_BOARDS) * 0.95)
 
 
 @dataclass(frozen=True)
@@ -48,6 +56,71 @@ def expected_day(database: Path, as_of: datetime, cutoff: time = time(16)) -> st
     return iso_day(day)
 
 
+def _finite(value: object, positive: bool = False) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and (not positive or value > 0)
+
+
+def _valid_board(row: object) -> bool:
+    return (isinstance(row, dict) and isinstance(row.get("name"), str)
+            and bool(row["name"].strip()) and _finite(row.get("amount"), True)
+            and _finite(row.get("net")))
+
+
+def _valid_aggregate(row: dict) -> bool:
+    return _finite(row.get("amount"), True) and _finite(row.get("net"))
+
+
+def _flow_rows(html: bytes) -> list[dict] | None:
+    if b"window.flowSeed=" not in html:
+        return None
+    rows = json.loads(html.split(b"window.flowSeed=", 1)[1].split(b";</script>", 1)[0])
+    if not isinstance(rows, list):
+        raise ValueError("invalid market flow series")
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid market flow row")
+        iso_day(row.get("day"))
+        if not _finite(row.get("vol"), True) or not isinstance(row.get("boards", {}), dict):
+            raise ValueError("invalid market flow volume or boards")
+    dates = [row["day"] for row in rows]
+    if dates != sorted(set(dates)):
+        raise ValueError("duplicate or unordered market flow dates")
+    return rows
+
+
+def _complete_flow_day(rows: list[dict] | None) -> str | None:
+    return max((row["day"] for row in rows or [] if _valid_aggregate(row)
+                and sum(_valid_board(row.get("boards", {}).get(k))
+                        for k in FLOW_BOARDS) >= MIN_FLOW_BOARDS), default=None)
+
+
+def _merge_flows(*series: list[dict]) -> list[dict]:
+    """Merge valid fields only, retaining independent history and partial volumes."""
+    merged: dict[str, dict] = {}
+    for rows in series:
+        for row in rows:
+            day = row["day"]
+            old = merged.setdefault(day, {"day": day, "boards": {}})
+            old["vol"] = row["vol"]
+            if _valid_aggregate(row):
+                old.update(amount=row["amount"], net=row["net"])
+            old["boards"].update({k: v for k, v in row.get("boards", {}).items() if _valid_board(v)})
+    return [merged[day] for day in sorted(merged)[-260:]]
+
+
+def _replace_flow(html: bytes, rows: list[dict]) -> bytes:
+    left, tail = html.split(b"window.flowSeed=", 1)
+    _, right = tail.split(b";</script>", 1)
+    encoded = json.dumps(rows, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c").encode()
+    return left + b"window.flowSeed=" + encoded + b";</script>" + right
+
+
+def _valid_dates(values: object, minimum: int, day: str, exact: bool = False) -> bool:
+    if not isinstance(values, list) or len(values) < minimum or (exact and len(values) != minimum):
+        return False
+    return values[-1] == day and [iso_day(v) for v in values] == sorted(set(values))
+
+
 def parse_snapshot(kind: str, html: bytes) -> Snapshot:
     flow_day = None
     if kind == "root":
@@ -61,18 +134,20 @@ def parse_snapshot(kind: str, html: bytes) -> Snapshot:
                 or not run.get("data_ready") or not run.get("is_full_run")
                 or not 0.95 <= float(run.get("target_date_coverage") or 0) <= 1):
             raise ValueError("root snapshot failed completeness gate")
+        daily = data.get("daily") or {}
+        formal = daily.get("last_success") or daily.get("latest") or {}
+        if (formal.get("trade_date") != day or formal.get("status") != "success"
+                or not formal.get("formal_ready") or formal.get("run_id") != run.get("run_id")):
+            raise ValueError("root snapshot has no matching completed formal screen")
+
     elif kind == "cycle":
         data = json.loads(html.split(b"window.snapshot=", 1)[1].split(b";</script>", 1)[0])
         day = iso_day(data["day"])
-        if (len(data["dates"]) != 120 or data["dates"][-1] != day
-                or len(data["history5"]["dates"]) < 245
-                or data["history5"]["dates"][-1] != day
+        if (not _valid_dates(data["dates"], 120, day, exact=True)
+                or not _valid_dates(data["history5"]["dates"], 245, day)
                 or len(data["history5"]["quarters"]) != 20):
             raise ValueError("cycle snapshot date or history is inconsistent")
-        if b"window.flowSeed=" in html:
-            flow = json.loads(html.split(b"window.flowSeed=", 1)[1].split(b";</script>", 1)[0])
-            if flow:
-                flow_day = iso_day(flow[-1]["day"])
+        flow_day = _complete_flow_day(_flow_rows(html))
     else:
         raise ValueError("unknown snapshot kind")
     return Snapshot(day, html, flow_day)
@@ -96,17 +171,23 @@ def choose_snapshot(candidate: Snapshot | None, live: Snapshot | None,
     With no verified live page, only a known-fresh candidate is safe to publish.
     """
     if live is not None:
-        if (candidate is not None and candidate.day > live.day
-                and live.flow_day and live.flow_day > (candidate.flow_day or "")
-                and b"window.flowSeed=" in candidate.html):
-            # The cycle stock snapshot and market history have independent sources.
-            # Keep the newer verified market series when only stock data advanced.
-            live_flow = live.html.split(b"window.flowSeed=", 1)[1].split(b";</script>", 1)[0]
-            left, tail = candidate.html.split(b"window.flowSeed=", 1)
-            _, right = tail.split(b";</script>", 1)
-            candidate = parse_snapshot("cycle", left + b"window.flowSeed=" + live_flow + b";</script>" + right)
-        if candidate is not None and (candidate.day > live.day
-                or (candidate.day == live.day and (candidate.flow_day or "") >= (live.flow_day or ""))):
+        if candidate is None:
+            return live, "live"
+        # Stock snapshots and market-flow series can advance independently.
+        # Prefer the newest stock snapshot; prefer the newly built one on a tie
+        # unless it regresses known complete flow and brings no new history.
+        cf, lf = _flow_rows(candidate.html), _flow_rows(live.html)
+        if cf is not None and lf is not None:
+            base, source = ((candidate, "candidate") if candidate.day >= live.day else (live, "live"))
+            combined = _merge_flows(lf, cf)
+            # If no flow information advanced and the candidate is not newer,
+            # preserve the last verified page rather than regressing it.
+            if (candidate.day == live.day and (candidate.flow_day or "") < (live.flow_day or "")
+                    and combined == _merge_flows(lf)):
+                return live, "live"
+            return parse_snapshot("cycle", _replace_flow(base.html, combined)), source
+        if candidate.day > live.day or (candidate.day == live.day
+                                        and (candidate.flow_day or "") >= (live.flow_day or "")):
             return candidate, "candidate"
         return live, "live"
     if candidate is not None and expected is not None and candidate.day == expected:
@@ -132,6 +213,10 @@ def reconcile(site: Path, database: Path, as_of: datetime) -> dict[str, str]:
     selected = {}
     for kind, path in (("root", site / "index.html"), ("cycle", site / "cycle" / "index.html")):
         candidate = get_candidate(kind, path)
+        if candidate is not None and expected is not None and (
+                candidate.day > expected or (candidate.flow_day or "") > expected):
+            print(f"::warning::{kind} candidate has data beyond expected closed session")
+            candidate = None
         try:
             live = fetch_live(kind)
         except Exception as exc:

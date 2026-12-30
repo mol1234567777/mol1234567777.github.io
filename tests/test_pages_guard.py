@@ -2,7 +2,7 @@ import base64
 import gzip
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, date, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,16 +12,29 @@ from services import pages_guard as pg
 
 def root(day, coverage=0.99):
     data = {"trade_date": day, "run": {"trade_date": day, "status": "success",
-            "data_ready": 1, "is_full_run": 1, "target_date_coverage": coverage}}
+            "data_ready": 1, "is_full_run": 1, "target_date_coverage": coverage, "run_id": "run"},
+            "daily": {"last_success": {"trade_date": day, "status": "success", "formal_ready": 1, "run_id": "run"}}}
     content = base64.b64encode(gzip.compress(json.dumps(data).encode()))
     return b'<script id="astock-data" type="application/octet-stream">' + content + b'</script>'
 
 
-def cycle(day):
+def series_dates(day, n):
+    d = date.fromisoformat(day)
+    return [(d - timedelta(days=i)).isoformat() for i in reversed(range(n))]
+
+
+def complete_flow(day):
+    return {"day": day, "vol": 1000, "amount": 100000, "net": -100,
+            "boards": {k: {"name": k, "amount": 1000, "net": 0} for k in pg.FLOW_BOARDS}}
+
+
+def cycle(day, flow_day=None, flows=None):
     return b'<script>window.snapshot=' + json.dumps({
-        "day": day, "dates": [day] * 120,
-        "history5": {"dates": [day] * 245, "quarters": [{}] * 20}
-    }).encode() + b';</script><script>window.flowSeed=' + json.dumps([{"day": day}]).encode() + b';</script>'
+        "day": day, "dates": series_dates(day, 120),
+        "history5": {"dates": series_dates(day, 245), "quarters": [{}] * 20}
+    }).encode() + b';</script><script>window.flowSeed=' + json.dumps(
+        flows if flows is not None else [complete_flow(flow_day or day)]
+    ).encode() + b';</script>'
 
 
 def db(path):
@@ -95,8 +108,9 @@ def test_no_live_must_not_deploy_stale():
 
 def test_same_market_day_with_older_flow_keeps_live():
     newer = pg.parse_snapshot("cycle", cycle("2026-12-29"))
-    older = pg.parse_snapshot("cycle", cycle("2026-12-29").replace(b'window.flowSeed=[{"day": "2026-12-29"}]', b'window.flowSeed=[{"day": "2026-12-28"}]'))
-    assert pg.choose_snapshot(older, newer, "2026-12-29") == (newer, "live")
+    older = pg.parse_snapshot("cycle", cycle("2026-12-29", flow_day="2026-12-28"))
+    chosen, _ = pg.choose_snapshot(older, newer, "2026-12-29")
+    assert chosen.day == "2026-12-29" and chosen.flow_day == "2026-12-29"
 
 
 def test_live_verification_rejects_old_data(monkeypatch):
@@ -107,7 +121,48 @@ def test_live_verification_rejects_old_data(monkeypatch):
 
 
 def test_independent_market_history_never_regresses():
-    live = pg.parse_snapshot("cycle", cycle("2026-12-28").replace(b'window.flowSeed=[{"day": "2026-12-28"}]', b'window.flowSeed=[{"day": "2026-12-29"}]'))
-    candidate = pg.parse_snapshot("cycle", cycle("2026-12-29").replace(b'window.flowSeed=[{"day": "2026-12-29"}]', b'window.flowSeed=[{"day": "2026-12-28"}]'))
+    live = pg.parse_snapshot("cycle", cycle("2026-12-28", flow_day="2026-12-29"))
+    candidate = pg.parse_snapshot("cycle", cycle("2026-12-29", flow_day="2026-12-28"))
     chosen, source = pg.choose_snapshot(candidate, live, "2026-12-29")
     assert source == "candidate" and chosen.day == "2026-12-29" and chosen.flow_day == "2026-12-29"
+
+
+def test_volume_only_is_not_fresh_and_preserves_previous_complete_flow():
+    old, today = "2026-12-28", "2026-12-29"
+    partial = {"day": today, "vol": 2000, "boards": {}}
+    live = pg.parse_snapshot("cycle", cycle(old, flows=[complete_flow(old)]))
+    cand = pg.parse_snapshot("cycle", cycle(today, flows=[partial]))
+    assert cand.flow_day is None
+    chosen, source = pg.choose_snapshot(cand, live, today)
+    assert chosen.day == today and chosen.flow_day == old
+    assert pg._flow_rows(chosen.html)[-1]["day"] == today
+    assert source == "candidate"
+
+
+def test_independent_flow_progress_with_older_stock_date():
+    old, today = "2026-12-28", "2026-12-29"
+    live = pg.parse_snapshot("cycle", cycle(today, flow_day=old))
+    cand = pg.parse_snapshot("cycle", cycle(old, flow_day=today))
+    chosen, _ = pg.choose_snapshot(cand, live, today)
+    assert chosen.day == chosen.flow_day == today
+
+
+def test_same_day_partial_flow_does_not_erase_complete_fields():
+    today = "2026-12-29"
+    live = pg.parse_snapshot("cycle", cycle(today))
+    partial = {"day": today, "vol": 1000, "amount": None, "net": None,
+               "boards": {next(iter(pg.FLOW_BOARDS)): {"name": "x", "amount": None, "net": None}}}
+    cand = pg.parse_snapshot("cycle", cycle(today, flows=[partial]))
+    selected, _ = pg.choose_snapshot(cand, live, today)
+    assert selected.flow_day == today
+    assert pg._flow_rows(selected.html)[-1]["net"] == -100
+
+
+def test_missing_formal_screen_does_not_pass_root_gate():
+    html = root("2026-12-29")
+    b64 = html.split(b'>', 1)[1].split(b'<', 1)[0]
+    data = json.loads(gzip.decompress(base64.b64decode(b64)))
+    data["daily"]["last_success"]["run_id"] = "older"
+    bad = html.replace(b64, base64.b64encode(gzip.compress(json.dumps(data).encode())))
+    with pytest.raises(ValueError, match="formal screen"):
+        pg.parse_snapshot("root", bad)

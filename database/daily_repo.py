@@ -157,7 +157,7 @@ def get_latest_job(conn: sqlite3.Connection, trade_date: str | None = None, job_
         args.extend(statuses)
     if formal_only:
         sql += " AND formal_ready = 1"
-    sql += " ORDER BY id DESC LIMIT 1"
+    sql += " ORDER BY trade_date DESC, id DESC LIMIT 1" if formal_only else " ORDER BY id DESC LIMIT 1"
     row = conn.execute(sql, args).fetchone()
     return None if row is None else _row_to_job(conn, row, include_steps=include_steps)
 
@@ -283,7 +283,8 @@ def get_daily_status(conn: sqlite3.Connection, settings: Any = None) -> dict[str
     try:
         row = conn.execute(
             "SELECT run_id, trade_date, status, data_ready, target_date_coverage, finished_at "
-            "FROM collection_runs WHERE status = 'success' AND is_full_run = 1 ORDER BY started_at DESC LIMIT 1"
+            "FROM collection_runs WHERE status = 'success' AND is_full_run = 1 AND data_ready = 1 "
+            "ORDER BY trade_date DESC, started_at DESC, run_id DESC LIMIT 1"
         ).fetchone()
         if row is not None:
             last_run_success = dict(row)

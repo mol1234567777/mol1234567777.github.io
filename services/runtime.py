@@ -116,7 +116,7 @@ def _candidate_venv_pythons(settings: Settings) -> list[Path]:
             candidates.append(root / venv_name / "Scripts" / "python.exe")
             candidates.append(root / venv_name / "bin" / "python")
     try:
-        current = Path(sys.executable).resolve()
+        current = Path(os.path.abspath(sys.executable))
     except Exception:  # noqa: BLE001
         current = None
     result: list[Path] = []
@@ -125,7 +125,7 @@ def _candidate_venv_pythons(settings: Settings) -> list[Path]:
         try:
             if not cand.exists() or not cand.is_file():
                 continue
-            resolved = cand.resolve()
+            resolved = Path(os.path.abspath(cand))
             if resolved in seen or (current is not None and resolved == current):
                 continue
             seen.add(resolved)

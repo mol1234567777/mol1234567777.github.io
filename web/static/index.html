@@ -3074,7 +3074,7 @@ function hbExportCSV(){
   if (!rowsData.length) { toast("当前列表为空，无法导出"); return; }
   const header = ["交易日", "股票代码", "股票名称", "收盘价", "涨跌幅%", "启动评分", "顶部风险评分", "游资参与评分",
     "生命周期阶段", "综合信号", "置信度", "席位状态", "板块", "启动观察理由", "顶部风险理由", "次日收益%", "5日收益%", "10日收益%", "10日MFE%", "10日MAE%"];
-  const cell = (v) => { if (v === null || v === undefined) return ""; const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const cell = (v) => { if (v === null || v === undefined) return ""; let s = String(v); if (typeof v === "string" && (/^\s*[=+@-]/.test(v) || /^[\t\r\n]/.test(v))) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const csv = [header].concat(rowsData.map(s => [date, s.code, s.name, s.close, s.pct, s.start_score, s.top_risk_score,
     s.hot_money_score == null ? "未知" : s.hot_money_score, s.stage, s.signal_label, s.confidence, s.seat_status,
     s.sector_name, (s.launch_reasons || []).join("；"), (s.risk_reasons || []).join("；"), s.f1, s.f5, s.f10, s.mfe10, s.mae10]))
@@ -3449,7 +3449,7 @@ function btExportCSV(){
     "ATR20/ATR60", "收益std20/std60", "换手率120日分位", "异常放量次数", "涨停/龙虎榜/异动次数", "下跌/上涨量比",
     "20日创新低次数", "低点抬高%", "近10日收盘位置均值", "20日均换手%", "20日均成交额(元)", "理由",
     "次日收益%", "5日收益%", "10日收益%", "10日MFE%", "10日MAE%"];
-  const cell = (v) => { if (v === null || v === undefined) return ""; const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const cell = (v) => { if (v === null || v === undefined) return ""; let s = String(v); if (typeof v === "string" && (/^\s*[=+@-]/.test(v) || /^[\t\r\n]/.test(v))) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const csv = [header].concat(rowsData.map(c => {
     const m = c.metrics || {};
     return [date, c.code, c.name, c.close, c.pct, c.score, c.grade_label, (c.startup_confirm ? "是" : "否"),
@@ -3808,7 +3808,7 @@ function fbExportCSV(){
     "换手率%", "5日量比", "振幅%", "成交额(亿)", "流通市值(亿)", "板块", "上板形态", "开板次数", "封板状态",
     "封板成功率", "首板封板率", "次日红盘率", "近20日涨停次数", "龙虎榜净买(万)", "同营业部家数", "市场阶段", "理由", "风险",
     "次日收益%", "5日收益%", "10日收益%", "10日MFE%", "10日MAE%"];
-  const cell = (v) => { if (v === null || v === undefined) return ""; const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const cell = (v) => { if (v === null || v === undefined) return ""; let s = String(v); if (typeof v === "string" && (/^\s*[=+@-]/.test(v) || /^[\t\r\n]/.test(v))) s = "'" + s; return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const csv = [header].concat(list.map(c => {
     const m = c.metrics || {}, g = m.gene || {};
     return [date, c.rank, c.code, c.name, c.score, c.grade_label, c.confidence, m.price, c.close, c.pct,

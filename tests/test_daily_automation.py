@@ -40,11 +40,14 @@ def _fake_collect_factory(outcomes, calls):
             raise outcome
         if callable(outcome):
             return outcome(settings_arg, requested_date)
-        return dict(outcome)
+        result = dict(outcome)
+        if result.get("status") == "success" and result.get("trade_date") is None:
+            result["trade_date"] = requested_date
+        return result
     return fake
 
 
-def _success_result(trade_date="TEST-RUN-1", run_id="TEST-RUN-1", coverage=1.0):
+def _success_result(trade_date=None, run_id="TEST-RUN-1", coverage=1.0):
     return {"status": "success", "data_ready": True, "run_id": run_id, "trade_date": trade_date,
             "quality": {"target_date_coverage": coverage}}
 
@@ -381,3 +384,15 @@ def test_status_reports_schema_v5_and_daily_tables(tmp_path):
     assert st["schema_version"] == 5
     for name in ("daily_job_runs", "daily_job_steps", "daily_screen_results", "daily_history_signals"):
         assert name in st["tables"] and st["tables"][name] == 0
+
+def test_wrong_collection_date_is_rejected_before_formal_screen(tmp_path):
+    rd, settings = _seed_dataset(tmp_path)
+    target = rd.dates[-1]
+    calls = []
+    collect = _fake_collect_factory([_success_result(trade_date=rd.dates[-2])], calls)
+    result = run_daily_workflow(settings, requested_date=target, no_wait=True,
+                                collect_fn=collect, calendar_fn=_calendar_ok,
+                                max_attempts=1, sleep_fn=lambda _: None,
+                                output_path=tmp_path / "wrong-date.html")
+    assert result["formal_ready"] is False
+    assert len(calls) == 1

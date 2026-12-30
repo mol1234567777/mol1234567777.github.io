@@ -179,7 +179,7 @@ function reset(){
 function csv(){
  const fields=['代码','名称','行业','收盘价','市值(亿)','匹配分','五年ROE(%)','正常化PE','资产负债率(%)','120日最大回撤(%)',...Lens.labels,'标签','行情日','财报期']
  const lines=[fields,...shown.map(r=>[r.c,r.name,r.ind,fmt(r.price,2),fmt(r.cap),fmt(r.score),fmt(r.roe),fmt(r.pe),fmt(r.debt),fmt(r.dd),...r.scores.map(x=>fmt(x)),r.tags.join('/'),data.day,data.periods.at(-1)])]
- const safe=v=>'"'+String(v).replace(/^[=+@]|^-(?![0-9])/,"'$&").replaceAll('"','""')+'"'
+ const safe=v=>{let s=String(v??'');if(typeof v==='string'&&(/^\s*[=+@-]/.test(v)||/^[\t\r\n]/.test(v)))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}
  const url=URL.createObjectURL(new Blob(['\ufeff'+lines.map(a=>a.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
  const a=document.createElement('a');a.href=url;a.download='知周期-'+data.day+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)
 }

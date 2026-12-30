@@ -60,6 +60,7 @@
     let s;
     if (typeof v === "boolean") s = v ? "True" : "False";
     else s = String(v);
+    if (typeof v === "string" && (/^\s*[=+@-]/.test(v) || /^[\t\r\n]/.test(v))) s = "'" + s;
     if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
     return s;
   }

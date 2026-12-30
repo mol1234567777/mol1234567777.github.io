@@ -36,7 +36,7 @@
   const local=new Date(Date.now()+28800000).toISOString()
   const behind=r.day<data.day||Date.parse(local.slice(0,10))-Date.parse(r.day)>4*864e5
   box.innerHTML=`<div class="mtop"><div><h1>市场资金</h1><p>沪深两市 · 收盘日期 ${r.day} · 不含北交所</p></div><button class="btn" id="syncFlow">重新加载云端快照</button></div>
-  ${behind||!Number.isFinite(r.net)?'<p class="mwarning">最新完整资金数据暂不可用，请核对云端快照日期。</p>':''}
+  ${behind||!MarketFeed.isComplete(r)?'<p class="mwarning">最新完整资金数据暂不可用，请核对云端快照日期。</p>':''}
   <div class="mcards">${card('成交量 · 亿股',vol(r),'较上日 '+(delta>0?'+':'')+num(delta)+'%')}${card('成交额 · 亿元',yi(r.amount),'沪市 + 深市')}${card('相对前 20 日均量',num(r.vol/mean)+' 倍',r.vol>=mean?'高于均量':'低于均量')}${card('主力净额 · 亿元',signedMoney(r.net),'超大单 + 大单',color(r.net))}</div>
   <section class="panel mblock"><div class="mtop"><h2>两市成交量</h2><div>${toggle([20,60,120].map(x=>[x,x+' 日']),span,'span')}</div></div>
   <div id="mread"></div><div class="mbars">${items.map((x,i)=>`<button data-bar="${i}" aria-label="${x.day} 成交量 ${vol(x)} 亿股"><i style="height:${100*x.vol/top}%;background:${i===items.length-1?'#087859':'#80bbae'}"></i></button>`).join('')}</div>

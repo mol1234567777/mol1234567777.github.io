@@ -88,7 +88,7 @@ const Updates=(()=>{
   for(const [i,date] of days.entries()){
    progress('行情 '+(i+1)+' / '+days.length)
    quotes=await table(VAL,date,date)
-   if(quotes.size<.94*base.count)throw Error('market incomplete')
+   if(quotes.size<.95*base.count)throw Error('market incomplete')
    const known=new Set(rows.map(r=>r.c))
    rows=rows.concat([...quotes.keys()].filter(c=>!known.has(c)).map(c=>({c,p:Array(120).fill(null),a:Array.from({length:7},()=>[]),b:[]})))
    rows=rows.map(r=>advance(r,quotes.get(r.c)))
