@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "trade_date": "2026-12-31",
+  "attempt": 1,
+  "requested_at": "2026-12-31T16:15:28.822+08:00",
+  "reason": "stale_published_snapshot"
+}
