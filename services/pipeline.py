@@ -407,41 +407,43 @@ def run_collection(
         logger.info("使用主数据源 %s 采集 %s 只股票（workers=%s）...", primary, total, _provider_workers(primary, settings))
         primary_breaker_streak = 0
         primary_aborted = False
-        for bundle in fetch_bundles_for_stocks(target_codes, fetch_start, target_date, primary, settings):
-            code = bundle.get("stock_code")
-            if not code or code not in records:
-                logger.warning("收到未知股票的数据包：%s", code)
-                continue
-            apply_bundle(code, bundle, True, True)
-            stats["processed"] += 1
-            processed = stats["processed"]
-            emit("collect", f"正在采集行情 {processed}/{total}", processed=processed, total=total,
-                 progress=0.05 + 0.72 * (processed / total if total else 0))
-            if records[code]["raw_ok"]:
-                primary_breaker_streak = 0
-            else:
-                primary_breaker_streak += 1
-            if primary_breaker_streak >= _PROVIDER_BREAKER_STREAK:
-                primary_aborted = True
-                msg = (f"主数据源 {primary} 连续 {primary_breaker_streak} 只股票不复权采集失败"
-                       f"（疑似限流或接口不可用），已提前熔断并切换备用数据源")
-                logger.warning(msg)
-                notes.append(msg)
-                break
-            if processed % progress_every == 0 or processed == total:
-                raw_ok_now = sum(1 for r in records.values() if r["raw_ok"])
-                elapsed = time.monotonic() - started_mono
-                rate = processed / elapsed if elapsed > 0 else 0
-                eta = (total - processed) / rate if rate > 0 else 0
-                logger.info("采集进度 %s/%s (%.1f%%) | 不复权成功 %s、失败 %s | 已写入 %s 行 | 已用时 %s | 预计剩余 %s",
-                            processed, total, processed / total * 100 if total else 100.0, raw_ok_now,
-                            processed - raw_ok_now, stats["raw_rows"], _format_duration(elapsed), _format_duration(eta))
-            if processed - last_flush >= flush_every or processed == total:
-                last_flush = processed
-                raw_ok_now = sum(1 for r in records.values() if r["raw_ok"])
-                update_run(conn, run_id, processed_stocks=processed, succeeded_stocks=raw_ok_now,
-                           failed_stocks=processed - raw_ok_now, raw_rows=stats["raw_rows"],
-                           adjusted_rows=stats["adjusted_rows"], limit_rows=stats["limit_rows"])
+        with contextlib.closing(fetch_bundles_for_stocks(target_codes, fetch_start, target_date, primary, settings)) as bundles:
+            for bundle in bundles:
+                code = bundle.get("stock_code")
+                if not code or code not in records:
+                    logger.warning("收到未知股票的数据包：%s", code)
+                    continue
+                apply_bundle(code, bundle, True, True)
+                stats["processed"] += 1
+                processed = stats["processed"]
+                emit("collect", f"正在采集行情 {processed}/{total}", processed=processed, total=total,
+                     progress=0.05 + 0.72 * (processed / total if total else 0))
+                record = records[code]
+                if record["raw_ok"] and (record["has_target_bar"] or record["target_suspended"]):
+                    primary_breaker_streak = 0
+                else:
+                    primary_breaker_streak += 1
+                if primary_breaker_streak >= _PROVIDER_BREAKER_STREAK:
+                    primary_aborted = True
+                    msg = (f"主数据源 {primary} 连续 {primary_breaker_streak} 只股票缺少目标日不复权行情"
+                           f"（疑似限流或接口不可用），已提前熔断并切换备用数据源")
+                    logger.warning(msg)
+                    notes.append(msg)
+                    break
+                if processed % progress_every == 0 or processed == total:
+                    raw_ok_now = sum(1 for r in records.values() if r["raw_ok"])
+                    elapsed = time.monotonic() - started_mono
+                    rate = processed / elapsed if elapsed > 0 else 0
+                    eta = (total - processed) / rate if rate > 0 else 0
+                    logger.info("采集进度 %s/%s (%.1f%%) | 不复权成功 %s、失败 %s | 已写入 %s 行 | 已用时 %s | 预计剩余 %s",
+                                processed, total, processed / total * 100 if total else 100.0, raw_ok_now,
+                                processed - raw_ok_now, stats["raw_rows"], _format_duration(elapsed), _format_duration(eta))
+                if processed - last_flush >= flush_every or processed == total:
+                    last_flush = processed
+                    raw_ok_now = sum(1 for r in records.values() if r["raw_ok"])
+                    update_run(conn, run_id, processed_stocks=processed, succeeded_stocks=raw_ok_now,
+                               failed_stocks=processed - raw_ok_now, raw_rows=stats["raw_rows"],
+                               adjusted_rows=stats["adjusted_rows"], limit_rows=stats["limit_rows"])
         if stats["processed"] != total and not primary_aborted:
             logger.warning("主采集阶段收到 %s 个数据包，少于目标 %s 只（缺失部分按失败计）", stats["processed"], total)
         conn.commit()
@@ -474,23 +476,32 @@ def run_collection(
                 continue
             logger.warning("主数据源 %s 仍有 %s 只股票未完整采集，尝试回退数据源 %s 补齐", primary, len(pending), fb)
             fb_streak = 0
-            for bundle in fetch_bundles_for_stocks(pending, fetch_start, target_date, fb, settings):
-                code = bundle.get("stock_code")
-                if not code or code not in records:
-                    continue
-                rec = records[code]
-                allow_raw, allow_adj = missing_parts(rec)
-                if allow_raw or allow_adj:
-                    apply_bundle(code, bundle, allow_raw, allow_adj)
-                    ok = (not allow_raw or rec["raw_ok"]) and (not allow_adj or rec["adj_ok"])
-                    fb_streak = 0 if ok else fb_streak + 1
-                    if fb_streak >= _PROVIDER_BREAKER_STREAK:
-                        msg = (f"回退数据源 {fb} 连续 {fb_streak} 只补齐失败（疑似限流或接口不可用），"
-                               "已提前熔断并尝试下一备用数据源")
-                        logger.warning(msg)
-                        notes.append(msg)
-                        break
-            logger.info("回退数据源 %s 补齐后：未完整采集 %s 只", fb, len(need_codes()))
+            fb_started = time.monotonic()
+            fb_processed = 0
+            with contextlib.closing(fetch_bundles_for_stocks(pending, fetch_start, target_date, fb, settings)) as bundles:
+                for bundle in bundles:
+                    code = bundle.get("stock_code")
+                    if not code or code not in records:
+                        continue
+                    rec = records[code]
+                    allow_raw, allow_adj = missing_parts(rec)
+                    if allow_raw or allow_adj:
+                        apply_bundle(code, bundle, allow_raw, allow_adj)
+                        missing_raw, missing_adj = missing_parts(rec)
+                        ok = (not allow_raw or not missing_raw) and (not allow_adj or not missing_adj)
+                        fb_processed += 1
+                        if fb_processed % 100 == 0:
+                            logger.info("备用数据源 %s 进度 %s/%s，耗时 %s", fb, fb_processed, len(pending),
+                                        _format_duration(time.monotonic() - fb_started))
+                        fb_streak = 0 if ok else fb_streak + 1
+                        if fb_streak >= _PROVIDER_BREAKER_STREAK:
+                            msg = (f"回退数据源 {fb} 连续 {fb_streak} 只补齐失败（疑似限流或接口不可用），"
+                                   "已提前熔断并尝试下一备用数据源")
+                            logger.warning(msg)
+                            notes.append(msg)
+                            break
+            logger.info("回退数据源 %s 补齐后：未完整采集 %s 只，耗时 %s", fb, len(need_codes()),
+                        _format_duration(time.monotonic() - fb_started))
             conn.commit()
         emit("fallback", "备用数据源补齐完成，准备获取官方涨停池", processed=total, total=total, progress=0.80)
 

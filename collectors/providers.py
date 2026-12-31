@@ -486,6 +486,8 @@ def _ths_get_text(url: str, params: Mapping[str, Any] | None = None,
         raise ProviderUnavailableError(f"同花顺请求异常：{type(exc).__name__}: {exc}", "ths") from exc
     if resp.status_code == 404:
         return None
+    if resp.status_code == 429:
+        raise ProviderRateLimitError("同花顺 HTTP 429（限流，不重复请求）", "ths")
     if resp.status_code != 200:
         raise ProviderUnavailableError(f"同花顺 HTTP {resp.status_code}（可重试）", "ths")
     return resp.text
@@ -1053,22 +1055,35 @@ class _BundleFailure(Exception):
 
 
 def probe_provider(provider: str, end_date: str, retries: int = 0, backoff: float = 0.5) -> dict[str, Any]:
-    """用样本股 600000 的 12 个自然日窗口探测数据源可用性。"""
+    """用沪深两只样本验证目标交易日行情，首只就绪时不再额外请求。"""
     started = time.monotonic()
     start = (date.fromisoformat(end_date) - timedelta(days=12)).isoformat()
     res: dict[str, Any] = {"provider": provider, "ok": False, "error_type": None,
                            "error_message": None, "elapsed_seconds": 0.0, "checked_at": now_iso()}
     try:
-        if provider == "baostock":
-            recs = _bs_query("date,open,high,low,close,volume,tradestatus", to_baostock_code(PROBE_STOCK),
-                             start, end_date, "3", retries, backoff)
-            ok = any(safe_int_bool(r.get("tradestatus")) == 1 and _ok_price(r.get("close")) is not None for r in recs)
-            if not ok:
-                raise ProviderDataError("Baostock 探测窗口内无有效行情", "baostock")
-        else:
-            b = fetch_bundle(provider, PROBE_STOCK, start, end_date, retries=retries, backoff=backoff)
-            if b.get("raw_error"):
-                raise _BundleFailure(b.get("raw_error_type") or "ProviderError", b["raw_error"] or "")
+        # History-only responses look healthy but cannot supply today's formal snapshot.
+        # Check a second liquid main-board sample if the first response lacks the
+        # expected date (e.g. a suspension), without retrying explicit rate limits.
+        ready = False
+        for sample in (PROBE_STOCK, "000001"):
+            if provider == "baostock":
+                recs = _bs_query("date,open,high,low,close,volume,tradestatus", to_baostock_code(sample),
+                                 start, end_date, "3", retries, backoff)
+                ready = any(to_iso_date(r.get("date")) == end_date
+                            and safe_int_bool(r.get("tradestatus")) == 1
+                            and _ok_price(r.get("close")) is not None for r in recs)
+            else:
+                b = fetch_bundle(provider, sample, start, end_date, retries=retries, backoff=backoff)
+                if b.get("raw_error"):
+                    if b.get("raw_error_type") != "EmptyData":
+                        raise _BundleFailure(b.get("raw_error_type") or "ProviderError", b["raw_error"] or "")
+                    continue
+                ready = any(to_iso_date(r.get("trade_date")) == end_date
+                            and _ok_price(r.get("close")) is not None for r in b.get("raw", []))
+            if ready:
+                break
+        if not ready:
+            raise _BundleFailure("TargetDateMissing", f"两个样本均缺少目标交易日 {end_date} 的有效不复权行情")
         res["ok"] = True
     except _BundleFailure as exc:
         res["error_type"], res["error_message"] = exc.error_type, str(exc)

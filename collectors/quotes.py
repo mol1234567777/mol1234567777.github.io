@@ -126,27 +126,49 @@ def _failed_bundle(code: str, provider: str, error_type: str, message: str) -> d
 
 def _fetch_with_process_pool(codes: Sequence[str], start: str, end: str, provider: str,
                              settings: Settings, chunk_size: int) -> Iterator[dict[str, Any]]:
-    """Baostock 专用：每个子进程维持独立登录会话；分块处理以隔离进程异常。"""
+    """Baostock 专用：有界分块并发，熔断后取消排队，不等待整个市场。"""
     n_chunks = max(1, (len(codes) + chunk_size - 1) // chunk_size)
     parts = chunk_list(list(codes), n_chunks)
-    tasks = [(part, start, end, settings.max_retries, settings.retry_backoff_seconds) for part in parts]
-    worker_count = min(_provider_workers(provider, settings), len(tasks))
+    tasks = iter((part, start, end, settings.max_retries, settings.retry_backoff_seconds) for part in parts)
+    worker_count = min(_provider_workers(provider, settings), len(parts))
     ctx = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=worker_count, mp_context=ctx,
-                             initializer=baostock_worker_init) as executor:
-        future_to_codes = {executor.submit(baostock_worker_chunk, task): list(task[0]) for task in tasks}
-        for future in as_completed(future_to_codes):
-            chunk_codes = future_to_codes[future]
+    executor = ProcessPoolExecutor(max_workers=worker_count, mp_context=ctx,
+                                   initializer=baostock_worker_init)
+    pending: dict[Any, list[str]] = {}
+    completed = False
+
+    def submit_more() -> None:
+        while len(pending) < worker_count * 2:
             try:
-                bundles = future.result()
-                if len(bundles) != len(chunk_codes):
-                    raise RuntimeError(f"子进程返回数量不匹配：期望 {len(chunk_codes)}，实际 {len(bundles)}")
+                task = next(tasks)
+            except StopIteration:
+                return
+            pending[executor.submit(baostock_worker_chunk, task)] = list(task[0])
+
+    try:
+        submit_more()
+        while pending:
+            done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+            for future in done:
+                chunk_codes = pending.pop(future)
+                try:
+                    bundles = future.result()
+                    if len(bundles) != len(chunk_codes):
+                        raise RuntimeError(f"子进程返回数量不匹配：期望 {len(chunk_codes)}，实际 {len(bundles)}")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Baostock 子进程分块失败（%s 只）：%s", len(chunk_codes), exc)
+                    bundles = [_failed_bundle(code, provider, "WorkerProcessError", f"{type(exc).__name__}: {exc}")
+                               for code in chunk_codes]
                 for bundle in bundles:
                     yield bundle
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Baostock 子进程分块失败（%s 只）：%s", len(chunk_codes), exc)
-                for code in chunk_codes:
-                    yield _failed_bundle(code, provider, "WorkerProcessError", f"{type(exc).__name__}: {exc}")
+            submit_more()
+        completed = True
+    finally:
+        for future in pending:
+            future.cancel()
+        # running chunks may finish independently; after a breaker no new work is submitted,
+        # and the pipeline is free to switch to another provider immediately.
+        executor.shutdown(wait=completed, cancel_futures=True)
 
 
 def _provider_workers(provider: str, settings: Settings) -> int:

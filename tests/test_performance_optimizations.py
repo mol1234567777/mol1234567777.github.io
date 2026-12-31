@@ -145,6 +145,7 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch,
                 "fetch_start_buffer": prior if history_only else trade_date}
 
     probes = []
+    primary_calls = []
 
     def fake_probe(provider, end_date, retries=0, backoff=0.5):
         probes.append(provider)
@@ -154,6 +155,7 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch,
     def fake_fetch_bundles(keys, start, end, provider, settings, chunk_size=8):
         if provider == "eastmoney" and not history_only:
             for code in keys:
+                primary_calls.append(code)
                 b = new_bundle("eastmoney", code)
                 b.update(raw_error="eastmoney 被限流", raw_error_type="ProviderRateLimitError",
                          adjusted_error="跳过：不复权行情获取失败", adjusted_error_type="Skipped",
@@ -161,6 +163,8 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch,
                 yield b
         else:
             for code in keys:
+                if provider == "eastmoney":
+                    primary_calls.append(code)
                 day = "2026-12-11" if history_only and provider == "eastmoney" else target
                 row = {"trade_date": day, "open": 5.0, "high": 5.5, "low": 4.9, "close": 5.5,
                        "prev_close": 5.0, "prev_close_source": "ths_realtime_official",
@@ -204,6 +208,8 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch,
     assert res["status"] == "success" and res["raw_ok"] == len(codes)
     assert probes[:2] == ["eastmoney", "ths"]
     notes = " ".join(captured.get("notes") or [])
+    assert len(primary_calls) == 8
+    assert "熔断" in notes and "eastmoney" in notes
     if not history_only:
         assert "熔断" in notes and "eastmoney" in notes
     else:
@@ -216,3 +222,105 @@ def test_primary_provider_circuit_breaker_switches_to_ths(tmp_path, monkeypatch,
         assert run["succeeded_stocks"] == len(codes)
     finally:
         conn.close()
+
+
+def test_baostock_pool_bounded_submission_and_immediate_break(tmp_path, monkeypatch):
+    import collectors.quotes as Q
+    from concurrent.futures import Future
+
+    created = []
+    class FakeExecutor:
+        def __init__(self, max_workers, **kwargs):
+            self.max_workers = max_workers
+            self.submitted = []
+            self.closed = None
+            created.append(self)
+        def submit(self, fn, task):
+            future = Future()
+            self.submitted.append((task, future))
+            # Complete one chunk; all others stay queued to exercise cancellation.
+            if len(self.submitted) == 1:
+                future.set_result([{"stock_code": c} for c in task[0]])
+            return future
+        def shutdown(self, wait=True, cancel_futures=False):
+            self.closed = (wait, cancel_futures)
+
+    monkeypatch.setattr(Q, "ProcessPoolExecutor", FakeExecutor)
+    settings = make_settings(tmp_path, max_workers=8)
+    codes = [f"60{i:04d}" for i in range(3053)]
+    gen = Q.fetch_bundles_for_stocks(codes, "2026-06-01", "2026-12-31", "baostock", settings)
+    first = next(gen)
+    assert first["stock_code"] in codes
+    gen.close()
+    executor = created[0]
+    assert len(executor.submitted) == 16  # 2 x 8, not all 382 chunks
+    assert executor.closed == (False, True)
+    assert all(f.cancelled() for _, f in executor.submitted[1:])
+
+
+def test_baostock_pool_complete_all_codes(tmp_path, monkeypatch):
+    import collectors.quotes as Q
+    from concurrent.futures import Future
+    created = []
+    class FakeExecutor:
+        def __init__(self, **kwargs):
+            self.futures = []
+            created.append(self)
+        def submit(self, fn, task):
+            f = Future()
+            f.set_result([{"stock_code": c} for c in task[0]])
+            self.futures.append(f)
+            return f
+        def shutdown(self, wait=True, cancel_futures=False):
+            assert wait is True and cancel_futures is True
+    monkeypatch.setattr(Q, "ProcessPoolExecutor", FakeExecutor)
+    codes = [f"60{i:04d}" for i in range(49)]
+    settings = make_settings(tmp_path, max_workers=2)
+    got = list(Q.fetch_bundles_for_stocks(codes, "2026-12-01", "2026-12-31", "baostock", settings))
+    assert sorted(x["stock_code"] for x in got) == sorted(codes)
+    assert len(created[0].futures) == 7
+
+
+@pytest.mark.parametrize("fresh_second", [False, True])
+def test_probe_requires_target_bar_and_checks_second_stock(monkeypatch, fresh_second):
+    import collectors.providers as P
+    calls = []
+    def fake_fetch(provider, code, start, end, **kwargs):
+        calls.append(code)
+        return {"raw": [{"trade_date": end if fresh_second and code=="000001" else "2026-12-30",
+                         "close": 10}]}
+    monkeypatch.setattr(P, "fetch_bundle", fake_fetch)
+    result = P.probe_provider("ths", "2026-12-31")
+    assert result["ok"] is fresh_second
+    assert calls == ["600000", "000001"]
+    if not fresh_second:
+        assert result["error_type"] == "TargetDateMissing"
+
+
+def test_baostock_probe_rejects_old_only(monkeypatch):
+    import collectors.providers as P
+    calls=[]
+    def fake_query(fields, code, start, end, adj, retries, backoff):
+        calls.append(code)
+        return [{"date": "2026-12-30", "tradestatus": "1", "close": "10"}]
+    monkeypatch.setattr(P, "_bs_query", fake_query)
+    monkeypatch.setattr(P, "shutdown_baostock_session", lambda: None)
+    assert P.probe_provider("baostock", "2026-12-31")["error_type"] == "TargetDateMissing"
+    assert len(calls) == 2
+
+
+def test_ths_rate_limit_429_is_not_retried(monkeypatch):
+    import collectors.providers as P
+    class Resp:
+        status_code = 429
+    class Session:
+        def __init__(self):
+            self.requests = 0
+        def get(self, *args, **kwargs):
+            self.requests += 1
+            return Resp()
+    session = Session()
+    monkeypatch.setattr(P, "_ths_session", lambda: session)
+    with pytest.raises(P.ProviderRateLimitError):
+        P._retry_call(lambda: P._ths_get_text("https://example.invalid"), "ths", 3, 0)
+    assert session.requests == 1
