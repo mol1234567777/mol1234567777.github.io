@@ -205,7 +205,8 @@ def get_candidate(kind: str, path: Path) -> Snapshot | None:
 
 def reconcile(site: Path, database: Path, as_of: datetime) -> dict[str, str]:
     try:
-        expected = expected_day(database, as_of)
+        from config import make_settings
+        expected = expected_day(database, as_of, cutoff=make_settings().data_cutoff)
     except Exception as exc:
         print(f"::warning::Cannot verify trading calendar: {type(exc).__name__}: {exc}")
         expected = None

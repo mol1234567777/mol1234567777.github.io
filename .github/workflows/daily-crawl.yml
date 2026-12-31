@@ -1,13 +1,7 @@
 name: Daily A-Share Crawl & Pages
 
 on:
-  schedule:
-    # 上海时间：16:00 主计划；16:13、17:35、19:17 错峰备用。
-    # GitHub schedule 是尽力触发，不保证准点；已完成的日任务会自动跳过。
-    - cron: "0 8 * * 1-5"
-    - cron: "13 8 * * 1-5"
-    - cron: "35 9 * * 1-5"
-    - cron: "17 11 * * 1-5"
+  # Scheduling is external: 15:30 first request, 15:45 conditional retry.
   workflow_dispatch:
     inputs:
       ignore_state:
@@ -48,6 +42,8 @@ env:
   TZ: Asia/Shanghai
   PYTHONIOENCODING: utf-8
   PYTHONUNBUFFERED: "1"
+  # Keep collection and publication guards aligned at the first post-close slot.
+  ASLIMIT_DATA_CUTOFF: "15:30"
   ASLIMIT_DATA_DIR: ${{ github.workspace }}/data
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

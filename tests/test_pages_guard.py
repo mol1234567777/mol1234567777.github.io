@@ -166,3 +166,16 @@ def test_missing_formal_screen_does_not_pass_root_gate():
     bad = html.replace(b64, base64.b64encode(gzip.compress(json.dumps(data).encode())))
     with pytest.raises(ValueError, match="formal screen"):
         pg.parse_snapshot("root", bad)
+
+
+def test_cloud_cutoff_1530_requires_today(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASLIMIT_DATA_CUTOFF", "15:30")
+    site = tmp_path / "site"
+    (site / "cycle").mkdir(parents=True)
+    (site / "index.html").write_bytes(root("2026-12-29"))
+    (site / "cycle/index.html").write_bytes(cycle("2026-12-29"))
+    live = {"root": pg.parse_snapshot("root", root("2026-12-28")),
+            "cycle": pg.parse_snapshot("cycle", cycle("2026-12-28"))}
+    monkeypatch.setattr(pg, "fetch_live", live.__getitem__)
+    result = pg.reconcile(site, db(tmp_path / "db"), datetime.fromisoformat("2026-12-29T15:30:00+08:00"))
+    assert result["expected_date"] == "2026-12-29" and result["all_fresh"] == "true"

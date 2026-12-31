@@ -130,3 +130,17 @@ def test_local_wait_mode_before_cutoff_still_targets_today(tmp_path, monkeypatch
         assert wait_step["status"] == "success"
     finally:
         conn.close()
+
+
+def test_cloud_1530_no_wait_targets_current_day(tmp_path, monkeypatch):
+    tmp_path, _ = _setup_dataset(tmp_path, "2026-12-22")
+    monkeypatch.setenv("ASLIMIT_DATA_CUTOFF", "15:30")
+    settings = make_settings(tmp_path)
+    calls = []
+    collect = _install_fakes(monkeypatch, calls)
+    fixed_now = datetime(2026, 12, 22, 15, 30, tzinfo=SHANGHAI_TZ)
+    res = run_daily_workflow(settings, no_wait=True, now_fn=lambda: fixed_now,
+                             collect_fn=collect, calendar_fn=_calendar_ok,
+                             output_path=tmp_path / "early_cloud.html")
+    assert res["status"] == "success" and res["trade_date"] == "2026-12-22"
+    assert calls[0]["requested_date"] == "2026-12-22"
